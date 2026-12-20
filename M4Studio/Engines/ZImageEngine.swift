@@ -241,17 +241,18 @@ final class ZImageEngine {
         // 2. Run Z-Image-Turbo inside an isolated scope so Mirage.Engine frees all GB of RAM
         //    immediately upon returning (before running optional Real-ESRGAN 2x upscaler!)
         let baseImage: CGImage = try await {
-            var files = ModelFiles(
+            // Official Mirage iOS Quick Start: pass taef1 as taeDecoder (23MB vs 1.4GB VAE decode)
+            let files = ModelFiles(
                 diffusionModel: diffusionURL,
                 vae: vaeURL,
-                textEncoder: textEncoderURL
+                textEncoder: textEncoderURL,
+                taeDecoder: previewURL
             )
-            files.previewDecoder = previewURL
 
-            onStatus("Z-Image-Turbo 엔진 로드 중 (3단계 오프로드)...")
+            onStatus("Z-Image-Turbo 엔진 로드 중 (Mirage Metal + disk offload)...")
             onProgress(0.05, "GGUF + Metal 초기화 중...")
 
-            // decodeOnMetal: false keeps VAE decode peak memory lower on 8GB iPadOS
+            // decodeOnMetal: false keeps VAE/TAE decode memory-safe on 8GB iPadOS
             let engine = try await Task.detached(priority: .userInitiated) {
                 try Engine(models: files, decodeOnMetal: false)
             }.value
@@ -289,12 +290,18 @@ final class ZImageEngine {
         onProgress(0.94, "Real-ESRGAN 2x 업스케일 (\(baseImage.width)×\(baseImage.height) → \(baseImage.width * 2)×\(baseImage.height * 2))")
         try? await Task.sleep(for: .milliseconds(250))
 
-        let upscaled: CGImage = try await Task.detached(priority: .userInitiated) {
-            let upscaler = try Upscaler(modelURL: upscalerModelURL, tileSize: 256)
-            return try upscaler.upscale(baseImage, factor: 2)
-        }.value
-
-        onProgress(1.0, "2배 업스케일 완료 (\(upscaled.width)×\(upscaled.height))")
-        return upscaled
+        do {
+            let upscaled: CGImage = try await Task.detached(priority: .userInitiated) {
+                let upscaler = try Upscaler(modelURL: upscalerModelURL, tileSize: 256)
+                return try upscaler.upscale(baseImage, factor: 2)
+            }.value
+            onProgress(1.0, "2배 업스케일 완료 (\(upscaled.width)×\(upscaled.height))")
+            return upscaled
+        } catch {
+            let msg = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            onStatus("업스케일 건너뜀 (원본 유지): \(msg)")
+            onProgress(1.0, "원본 생성 완료 (\(baseImage.width)×\(baseImage.height))")
+            return baseImage
+        }
     }
 }

@@ -44,16 +44,24 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 
     var zImageGGUFFilename: String? {
         switch self {
-        case .zImageQ3KM: return "z-image-turbo-Q3_K_M.gguf"
-        case .zImageQ4KM: return "z-image-turbo-Q4_K_M.gguf"
-        case .zImageQ6K: return "z-image-turbo-Q6_K.gguf"
+        case .zImageQ3KM: return "z-image-turbo-Q3_K_M-ios.gguf"
+        case .zImageQ4KM: return "z_image_turbo-Q4_K.gguf"
+        case .zImageQ6K: return "z_image_turbo-Q6_K.gguf"
         default: return nil
         }
     }
 
     var zImageGGUFDownloadURL: URL? {
-        guard let filename = zImageGGUFFilename else { return nil }
-        return URL(string: "https://huggingface.co/unsloth/Z-Image-Turbo-GGUF/resolve/main/\(filename)")
+        switch self {
+        case .zImageQ3KM:
+            return URL(string: "https://huggingface.co/jc-builds/Z-Image-Turbo-iOS/resolve/main/z-image-turbo-Q3_K_M.gguf")
+        case .zImageQ4KM:
+            return URL(string: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf")
+        case .zImageQ6K:
+            return URL(string: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q6_K.gguf")
+        default:
+            return nil
+        }
     }
 
     var estimatedRAMGB: Double {

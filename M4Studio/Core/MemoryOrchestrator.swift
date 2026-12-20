@@ -236,7 +236,7 @@ final class MemoryOrchestrator {
                 self.lastStatusMessage = "다운로드가 취소되었습니다."
             } catch {
                 self.activeState = .idle
-                self.lastError = "[\(preset.displayName)] 다운로드/로드 실패: \(error.localizedDescription)"
+                self.lastError = "[\(preset.displayName)] 다운로드/로드 실패: \(Self.formatError(error))"
             }
         }
     }
@@ -488,9 +488,20 @@ final class MemoryOrchestrator {
             )
         } catch {
             activeState = .idle
-            lastError = "이미지 파이프라인 오류: \(error.localizedDescription)"
+            let detail = Self.formatError(error)
+            lastError = "이미지 파이프라인 오류: \(detail)"
             throw error
         }
+    }
+
+    static func formatError(_ error: Error) -> String {
+        if let localized = error as? LocalizedError, let desc = localized.errorDescription, !desc.isEmpty {
+            return desc
+        }
+        if let custom = error as? CustomStringConvertible {
+            return custom.description
+        }
+        return error.localizedDescription
     }
 
     func generateImageForAPI(

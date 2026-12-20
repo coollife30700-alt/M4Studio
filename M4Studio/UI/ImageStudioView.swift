@@ -299,7 +299,7 @@ struct ImageStudioView: View {
                 self.revisedPrompt = result.revisedPrompt
                 self.elapsedText = String(format: "완료 · %d×%d · %.1f초", result.width, result.height, result.elapsedSeconds)
             } catch {
-                self.errorMessage = "생성 실패: \(error.localizedDescription)"
+                self.errorMessage = "생성 실패: \(MemoryOrchestrator.formatError(error))"
                 self.statusText = "오류 발생"
             }
         }
