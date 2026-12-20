@@ -5,7 +5,7 @@ import StableDiffusion
 
 @MainActor
 final class DiffusionEngine {
-    private var cachedContainer: StableDiffusion.ModelContainer<TextToImageGenerator>?
+    private var cachedContainer: ModelContainer<TextToImageGenerator>?
     private var cachedPreset: DiffusionPresetKind?
 
     var isLoaded: Bool { cachedContainer != nil }
@@ -45,13 +45,13 @@ final class DiffusionEngine {
 
         let loadConfig = LoadConfiguration(float16: true, quantize: true)
 
-        let container: StableDiffusion.ModelContainer<TextToImageGenerator>
+        let container: ModelContainer<TextToImageGenerator>
         if !conserveMemory, let existing = cachedContainer, cachedPreset == preset {
             container = existing
         } else {
             await unload()
             onStatus("4-bit 양자화 모델 메모리 로드 중...")
-            let created = try StableDiffusion.ModelContainer<TextToImageGenerator>.createTextToImageGenerator(
+            let created = try ModelContainer<TextToImageGenerator>.createTextToImageGenerator(
                 configuration: sdConfig,
                 loadConfiguration: loadConfig
             )
@@ -88,7 +88,7 @@ final class DiffusionEngine {
                 if clampedSteps >= 8 && stepIndex % 4 == 0 {
                     let previewDecoded = decoder(xt)
                     let previewRaster = (previewDecoded * 255).asType(.uint8).squeezed()
-                    let previewCG = StableDiffusion.Image(previewRaster).asCGImage()
+                    let previewCG = Image(previewRaster).asCGImage()
                     onIntermediateImage(previewCG)
                 }
             }
@@ -105,7 +105,7 @@ final class DiffusionEngine {
             let decoded = decoder(finalLatent)
             eval(decoded)
             let raster = (decoded * 255).asType(.uint8).squeezed()
-            return StableDiffusion.Image(raster).asCGImage()
+            return Image(raster).asCGImage()
         }
 
         onProgress(1.0)
