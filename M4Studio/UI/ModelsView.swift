@@ -6,14 +6,35 @@ struct ModelsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                GroupBox("실시간 기기 & 8GB RAM 상태") {
-                    VStack(alignment: .leading, spacing: 8) {
+                GroupBox("실시간 기기 & iRAM+ (Increased Memory Limit) 상태") {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             statCell("기기 물리 RAM", String(format: "%.1f GB", orchestrator.snapshot.physicalGB))
                             statCell("앱 가용 여유", String(format: "%.2f GB", orchestrator.snapshot.availableGB))
+                            statCell("관측 최대 여유", String(format: "%.2f GB", orchestrator.peakAvailableGB))
                             statCell("MLX GPU 활성", String(format: "%.2f GB", orchestrator.snapshot.mlxActiveGB))
-                            statCell("MLX 캐시", String(format: "%.2f GB", orchestrator.snapshot.mlxCacheGB))
                         }
+
+                        HStack(spacing: 8) {
+                            Image(systemName: orchestrator.isIRAMPlusActive ? "bolt.shield.fill" : "shield")
+                                .foregroundStyle(orchestrator.isIRAMPlusActive ? .green : .orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(orchestrator.isIRAMPlusActive
+                                     ? "iRAM+ 활성됨 — Increased Memory Limit이 작동 중입니다!"
+                                     : "표준 메모리 모드 — iRAM+ / GetMoreRam 서명 시 가용 RAM이 확장됩니다.")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(orchestrator.isIRAMPlusActive ? .green : .primary)
+                                Text("M4Studio.ipa에는 increased-memory-limit + extended-virtual-addressing 권한이 내장되어 있습니다. SideStore + GetMoreRam / 유료 인증서로 서명하면 Q6_K(6-bit)와 8B LLM 여유가 크게 늘어납니다.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            (orchestrator.isIRAMPlusActive ? Color.green : Color.orange).opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
 
                         HStack {
                             Text("상주 엔진: \(orchestrator.activeState.label)")
@@ -31,6 +52,79 @@ struct ModelsView: View {
                             Text(msg)
                                 .font(.caption)
                                 .foregroundStyle(.green)
+                        }
+                    }
+                }
+
+                GroupBox("Z-Image-Turbo 6B (GGUF · Mirage Metal) & Real-ESRGAN 캐시") {
+                    VStack(spacing: 12) {
+                        let sharedGB = orchestrator.zImageSharedAssetsGB()
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("공용 컴포넌트 (Qwen3-4B 인코더 + Flux VAE + TAE + Real-ESRGAN)")
+                                    .font(.caption.weight(.semibold))
+                                Text(sharedGB > 0.01 ? String(format: "로컬 캐시: %.2f GB", sharedGB) : "아직 미다운로드 (첫 이미지 생성 시 자동 다운로드)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if sharedGB > 0.01 {
+                                Button("Z-Image 캐시 전체 삭제", role: .destructive) {
+                                    orchestrator.deleteAllZImageCache()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(orchestrator.isBusy)
+                            }
+                        }
+
+                        Divider()
+
+                        ForEach(DiffusionPresetKind.allCases.filter(\.isZImage)) { kind in
+                            let cachedGB = orchestrator.zImageCachedGB(for: kind)
+                            let isInstalled = cachedGB >= 0.05
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(kind.displayName)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(kind.memoryTier.rawValue)
+                                            .font(.caption2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(tierColor(kind.memoryTier).opacity(0.16), in: Capsule())
+                                            .foregroundStyle(tierColor(kind.memoryTier))
+                                        if isInstalled {
+                                            Text(String(format: "✓ 설치됨 (%.2f GB)", cachedGB))
+                                                .font(.caption2.weight(.medium))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.green.opacity(0.16), in: Capsule())
+                                                .foregroundStyle(.green)
+                                        }
+                                    }
+                                    Text(kind.summary)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if isInstalled {
+                                    Button(role: .destructive) {
+                                        orchestrator.deleteZImageCache(for: kind)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .disabled(orchestrator.isBusy)
+                                } else {
+                                    Text("생성 시 자동 다운로드")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if kind != DiffusionPresetKind.allCases.filter(\.isZImage).last {
+                                Divider()
+                            }
                         }
                     }
                 }
@@ -109,40 +203,6 @@ struct ModelsView: View {
                         }
                     }
                 }
-
-                GroupBox("로컬 이미지 생성 프리셋 (MLX Stable Diffusion · 4-bit)") {
-                    VStack(spacing: 10) {
-                        ForEach(DiffusionPresetKind.allCases) { kind in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(kind.displayName)
-                                            .font(.subheadline.weight(.semibold))
-                                        Text(kind.memoryTier.rawValue)
-                                            .font(.caption2)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(tierColor(kind.memoryTier).opacity(0.16), in: Capsule())
-                                            .foregroundStyle(tierColor(kind.memoryTier))
-                                    }
-                                    Text("약 \(String(format: "%.1f", kind.estimatedRAMGB)) GB · 기본 \(kind.defaultSteps) steps (최대 \(kind.maxSteps8GB) steps)")
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                    Text(kind.summary)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text("생성 시 자동 로드/해제")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if kind != DiffusionPresetKind.allCases.last {
-                                Divider()
-                            }
-                        }
-                    }
-                }
             }
             .padding()
         }
@@ -164,6 +224,7 @@ struct ModelsView: View {
         switch tier {
         case .optimal, .light: return .green
         case .tight: return .orange
+        case .iramPlus: return .purple
         }
     }
 }

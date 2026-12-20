@@ -20,10 +20,10 @@ enum WorkspaceTab: String, CaseIterable, Identifiable {
 
     var badge: String {
         switch self {
-        case .image: return "Metal"
+        case .image: return "Z-Img"
         case .chat: return "MLX"
         case .api: return "11434"
-        case .models: return "8GB"
+        case .models: return "iRAM+"
         }
     }
 }
@@ -32,7 +32,7 @@ struct ContentView: View {
     var orchestrator: MemoryOrchestrator
     var apiServer: LocalAPIServer
 
-    @State private var selectedTab: WorkspaceTab? = .models
+    @State private var selectedTab: WorkspaceTab? = .image
 
     var body: some View {
         NavigationSplitView {
@@ -55,12 +55,12 @@ struct ContentView: View {
             }
         } detail: {
             VStack(spacing: 0) {
-                // Global Download HUD (visible across ALL tabs!)
+                // Global Download / Inference HUD (visible across ALL tabs!)
                 if let dlTitle = orchestrator.activeDownloadTitle {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
-                            Text("다운로드/로딩 중: \(dlTitle)")
+                            Text("진행 중: \(dlTitle)")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
                             Text("\(Int(orchestrator.downloadFraction * 100))%")
@@ -109,7 +109,7 @@ struct ContentView: View {
                 }
 
                 Group {
-                    switch selectedTab ?? .models {
+                    switch selectedTab ?? .image {
                     case .image:
                         ImageStudioView(orchestrator: orchestrator)
                     case .chat:
@@ -125,6 +125,16 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     HStack(spacing: 8) {
+                        Text(orchestrator.isIRAMPlusActive ? "iRAM+ ON" : "표준 RAM")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                (orchestrator.isIRAMPlusActive ? Color.green : Color.secondary).opacity(0.18),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(orchestrator.isIRAMPlusActive ? .green : .secondary)
+
                         Circle()
                             .fill(memoryStatusColor)
                             .frame(width: 8, height: 8)
@@ -161,10 +171,11 @@ struct ContentView: View {
     private var sidebarMemoryCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("8GB RAM 가드")
+                Text(orchestrator.isIRAMPlusActive ? "iRAM+ 활성" : "8GB RAM 가드")
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(orchestrator.isIRAMPlusActive ? .green : .primary)
                 Spacer()
-                Text(String(format: "MLX %.2f GB", orchestrator.snapshot.mlxActiveGB))
+                Text(String(format: "최대 %.1f GB", orchestrator.peakAvailableGB))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

@@ -5,11 +5,13 @@ import UIKit
 struct ImageStudioView: View {
     var orchestrator: MemoryOrchestrator
 
-    @State private var prompt = "비 오는 밤 서울 을지로 골목, 젖은 아스팔트에 반사되는 네온사인, 영화 같은 시네마틱 조명"
-    @State private var negativePrompt = "blurry, low quality, distorted"
+    @State private var prompt = "A photorealistic rainy Seoul Euljiro narrow alleyway at night, glowing neon Korean signs reflecting on wet asphalt, cinematic moody lighting, 35mm film lens, sharp focus"
+    @State private var negativePrompt = "blurry, low quality, distorted, watermark"
     @State private var selectedPreset: DiffusionPresetKind = ModelCatalog.defaultDiffusion
-    @State private var steps: Double = 2
-    @State private var enhanceWithLLM = true
+    @State private var resolution: ZImageResolutionPreset = .px512
+    @State private var steps: Double = 8
+    @State private var enhanceWithLLM = false
+    @State private var enableUpscale2x = true
 
     @State private var statusText = "대기 중"
     @State private var progress: Double = 0
@@ -23,7 +25,7 @@ struct ImageStudioView: View {
         ScrollView {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 20) {
-                    controlsColumn.frame(maxWidth: 380)
+                    controlsColumn.frame(maxWidth: 400)
                     previewColumn.frame(maxWidth: .infinity)
                 }
                 VStack(spacing: 16) {
@@ -36,6 +38,11 @@ struct ImageStudioView: View {
         .navigationTitle("이미지 스튜디오")
         .onChange(of: selectedPreset) { _, newValue in
             steps = Double(newValue.defaultSteps)
+            if !newValue.isZImage {
+                enableUpscale2x = false
+            } else {
+                enableUpscale2x = true
+            }
         }
     }
 
@@ -44,29 +51,31 @@ struct ImageStudioView: View {
             GroupBox("프롬프트") {
                 VStack(alignment: .leading, spacing: 10) {
                     TextEditor(text: $prompt)
-                        .frame(minHeight: 84)
+                        .frame(minHeight: 88)
                         .padding(6)
                         .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
 
                     Toggle(isOn: $enhanceWithLLM) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("LLM 프롬프트 강화 + 자동 메모리 스왑")
+                            Text("MLX 4B LLM으로 프롬프트 먼저 강화")
                                 .font(.subheadline.weight(.medium))
-                            Text("한국어 아이디어를 4B LLM이 영문으로 변환한 뒤 RAM을 비우고 이미지를 생성합니다.")
+                            Text(selectedPreset.isZImage
+                                 ? "Z-Image-Turbo는 자체 Qwen3-4B 인코더를 내장해 끄고 써도 한국어/영어 이해력이 뛰어납니다."
+                                 : "한국어 아이디어를 4B LLM이 영문으로 변환한 뒤 RAM을 비우고 이미지를 생성합니다.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
 
-                    if selectedPreset == .sd21Base {
-                        TextField("네거티브 프롬프트", text: $negativePrompt)
+                    if selectedPreset == .sd21Base || selectedPreset.isZImage {
+                        TextField("네거티브 프롬프트 (선택)", text: $negativePrompt)
                             .textFieldStyle(.roundedBorder)
                             .font(.caption)
                     }
                 }
             }
 
-            GroupBox("생성 설정 (8GB M4 최적화)") {
+            GroupBox("모델 & 8GB / iRAM+ 최적화") {
                 VStack(alignment: .leading, spacing: 12) {
                     Picker("모델", selection: $selectedPreset) {
                         ForEach(DiffusionPresetKind.allCases) { kind in
@@ -78,6 +87,31 @@ struct ImageStudioView: View {
                     Text(selectedPreset.summary)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+
+                    if selectedPreset == .zImageQ6K && !orchestrator.isIRAMPlusActive {
+                        Label("현재 표준 8GB 메모리 모드입니다. Q6_K(5.39GB)는 iRAM+가 없으면 튕길 수 있으니 Q4_K_M 또는 Q3_K_M을 권장합니다.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+
+                    if selectedPreset.isZImage {
+                        Picker("기본 해상도", selection: $resolution) {
+                            ForEach(ZImageResolutionPreset.allCases) { res in
+                                Text(res.label).tag(res)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        Toggle(isOn: $enableUpscale2x) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Real-ESRGAN 2배 업스케일 (후처리)")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Z-Image 언로드 후 67MB 초경량 업스케일러로 \(resolution.rawValue * 2)×\(resolution.rawValue * 2) 선명하게 확대합니다.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -114,7 +148,7 @@ struct ImageStudioView: View {
                 }
             }
 
-            GroupBox("8GB 파이프라인 진행 상태") {
+            GroupBox("단계별 메모리 스왑 상태") {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(PipelineStage.allCases, id: \.rawValue) { stage in
                         HStack(spacing: 8) {
@@ -135,7 +169,7 @@ struct ImageStudioView: View {
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
 
-                    if let revisedPrompt {
+                    if let revisedPrompt, enhanceWithLLM {
                         Text("적용된 프롬프트: \(revisedPrompt)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
@@ -155,7 +189,7 @@ struct ImageStudioView: View {
     }
 
     private var previewColumn: some View {
-        GroupBox("생성 결과 (M4 Metal GPU)") {
+        GroupBox("생성 결과 (M4 Metal GPU · 실시간 스텝 프리뷰)") {
             VStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 14)
@@ -172,12 +206,13 @@ struct ImageStudioView: View {
                             Image(systemName: "photo.on.rectangle.angled")
                                 .font(.largeTitle)
                                 .foregroundStyle(.secondary)
-                            Text("생성된 이미지가 여기에 표시됩니다")
+                            Text("Z-Image-Turbo / SDXL 생성 결과가 여기에 표시됩니다")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            Text("첫 실행 시 Hugging Face에서 모델을 다운로드합니다.")
+                            Text("첫 실행 시 GGUF 모델 + Qwen3-4B 인코더 + VAE를 자동 다운로드합니다.")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.center)
                         }
                         .padding()
                     }
@@ -236,8 +271,10 @@ struct ImageStudioView: View {
         let userPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let neg = negativePrompt
         let preset = selectedPreset
+        let res = resolution.rawValue
         let stepCount = Int(steps)
         let useLLM = enhanceWithLLM
+        let useUpscale = enableUpscale2x && preset.isZImage
 
         Task {
             do {
@@ -245,8 +282,10 @@ struct ImageStudioView: View {
                     prompt: userPrompt,
                     negativePrompt: neg,
                     diffusionPreset: preset,
+                    resolution: res,
                     steps: stepCount,
                     enhanceWithLLM: useLLM,
+                    enableUpscale2x: useUpscale,
                     onStatus: { text in
                         self.statusText = text
                     },
@@ -258,7 +297,7 @@ struct ImageStudioView: View {
                     }
                 )
                 self.revisedPrompt = result.revisedPrompt
-                self.elapsedText = String(format: "완료 · %.1f초", result.elapsedSeconds)
+                self.elapsedText = String(format: "완료 · %d×%d · %.1f초", result.width, result.height, result.elapsedSeconds)
             } catch {
                 self.errorMessage = "생성 실패: \(error.localizedDescription)"
                 self.statusText = "오류 발생"

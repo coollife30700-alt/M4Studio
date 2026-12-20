@@ -3,7 +3,8 @@ import Foundation
 enum MemoryTier: String, Sendable {
     case optimal = "8GB 최적"
     case light = "초경량"
-    case tight = "8GB 주의 (단독 실행)"
+    case tight = "8GB 주의 (단독)"
+    case iramPlus = "iRAM+ 권장"
 }
 
 struct LLMModelPreset: Identifiable, Hashable, Sendable {
@@ -16,22 +17,50 @@ struct LLMModelPreset: Identifiable, Hashable, Sendable {
 }
 
 enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case zImageQ4KM = "z-image-turbo-q4_k_m"
+    case zImageQ3KM = "z-image-turbo-q3_k_m"
+    case zImageQ6K = "z-image-turbo-q6_k"
     case sdxlTurbo = "sdxl-turbo"
     case sd21Base = "sd-2.1-base"
 
     var id: String { rawValue }
 
+    var isZImage: Bool {
+        switch self {
+        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K: return true
+        case .sdxlTurbo, .sd21Base: return false
+        }
+    }
+
     var displayName: String {
         switch self {
-        case .sdxlTurbo:
-            return "SDXL Turbo (MLX Quantized)"
-        case .sd21Base:
-            return "Stable Diffusion 2.1 Base (MLX Quantized)"
+        case .zImageQ4KM: return "Z-Image-Turbo 6B (GGUF Q4_K_M · 추천)"
+        case .zImageQ3KM: return "Z-Image-Turbo 6B (GGUF Q3_K_M · 안정)"
+        case .zImageQ6K: return "Z-Image-Turbo 6B (GGUF Q6_K · 극한 화질)"
+        case .sdxlTurbo: return "SDXL Turbo (MLX 4-bit · 초고속)"
+        case .sd21Base: return "Stable Diffusion 2.1 Base (MLX 4-bit)"
         }
+    }
+
+    var zImageGGUFFilename: String? {
+        switch self {
+        case .zImageQ3KM: return "z-image-turbo-Q3_K_M.gguf"
+        case .zImageQ4KM: return "z-image-turbo-Q4_K_M.gguf"
+        case .zImageQ6K: return "z-image-turbo-Q6_K.gguf"
+        default: return nil
+        }
+    }
+
+    var zImageGGUFDownloadURL: URL? {
+        guard let filename = zImageGGUFFilename else { return nil }
+        return URL(string: "https://huggingface.co/unsloth/Z-Image-Turbo-GGUF/resolve/main/\(filename)")
     }
 
     var estimatedRAMGB: Double {
         switch self {
+        case .zImageQ3KM: return 2.7
+        case .zImageQ4KM: return 3.9
+        case .zImageQ6K: return 5.4
         case .sdxlTurbo: return 2.8
         case .sd21Base: return 2.1
         }
@@ -39,6 +68,7 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 
     var defaultSteps: Int {
         switch self {
+        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K: return 8
         case .sdxlTurbo: return 2
         case .sd21Base: return 15
         }
@@ -46,6 +76,7 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 
     var maxSteps8GB: Int {
         switch self {
+        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K: return 12
         case .sdxlTurbo: return 4
         case .sd21Base: return 20
         }
@@ -53,6 +84,9 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 
     var memoryTier: MemoryTier {
         switch self {
+        case .zImageQ3KM: return .optimal
+        case .zImageQ4KM: return .optimal
+        case .zImageQ6K: return .iramPlus
         case .sdxlTurbo: return .optimal
         case .sd21Base: return .light
         }
@@ -60,10 +94,32 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 
     var summary: String {
         switch self {
+        case .zImageQ4KM:
+            return "6B Single-Stream DiT · 8GB 스윗스팟 최상급 실사·구도·텍스트 (3.85 GB)"
+        case .zImageQ3KM:
+            return "6B DiT 경량 양자화 · 무료 서명 8GB 아이패드에서도 여유롭게 실행 (2.70 GB)"
+        case .zImageQ6K:
+            return "6-bit 초고화질 · iRAM+(Increased Memory Limit) 활성 시 강력 추천 (5.39 GB)"
         case .sdxlTurbo:
-            return "1~4 스텝 고속 고화질 생성 · M4 Metal GPU 4-bit 양자화"
+            return "1~4 스텝 초고속 생성 · MLX Metal GPU (구세대 경량)"
         case .sd21Base:
             return "가벼운 메모리 사용 · 네거티브 프롬프트 지원"
+        }
+    }
+}
+
+enum ZImageResolutionPreset: Int, CaseIterable, Identifiable, Sendable {
+    case px512 = 512
+    case px768 = 768
+    case px1024 = 1024
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .px512: return "512×512 (빠름 · 2x 업스케일→1024)"
+        case .px768: return "768×768 (고화질 · 2x 업스케일→1536)"
+        case .px1024: return "1024×1024 (원본 대형 · 느림/iRAM+)"
         }
     }
 }
@@ -99,11 +155,11 @@ enum ModelCatalog {
             displayName: "Qwen3 8B (4-bit)",
             repoID: "mlx-community/Qwen3-8B-4bit",
             estimatedRAMGB: 4.7,
-            memoryTier: .tight,
-            summary: "고성능 추론 (Increased Memory Limit 권장 · 단독 실행)"
+            memoryTier: .iramPlus,
+            summary: "고성능 추론 (iRAM+ 활성 권장 · 단독 실행)"
         ),
     ]
 
     static let defaultLLM = llmPresets[0]
-    static let defaultDiffusion = DiffusionPresetKind.sdxlTurbo
+    static let defaultDiffusion = DiffusionPresetKind.zImageQ4KM
 }

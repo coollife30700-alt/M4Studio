@@ -4,11 +4,6 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
-    inputs:
-      include_increased_memory_entitlement:
-        description: "Include com.apple.developer.kernel.increased-memory-limit (paid Apple Developer cert only)"
-        type: boolean
-        default: false
 
 jobs:
   build-ipa:
@@ -32,26 +27,22 @@ jobs:
           brew install xcodegen
           xcodegen --version
 
-      - name: Optional increased-memory-limit entitlement
-        if: ${{ inputs.include_increased_memory_entitlement == true }}
-        run: |
-          python3 - <<'PY'
-          with open("project.yml", "r", encoding="utf-8") as f:
-              text = f.read()
-          text = text.replace(
-              "INFOPLIST_FILE: M4Studio/Info.plist",
-              "INFOPLIST_FILE: M4Studio/Info.plist\n        CODE_SIGN_ENTITLEMENTS: M4Studio/M4Studio.entitlements",
-          )
-          with open("project.yml", "w", encoding="utf-8") as f:
-              f.write(text)
-          PY
-
       - name: Fetch and patch mlx-swift-examples for iOS 17+
         run: |
           rm -rf vendor/mlx-swift-examples
           git clone --depth 1 https://github.com/ml-explore/mlx-swift-examples.git vendor/mlx-swift-examples
           sed -i '' 's/\.iOS(\.v16)/.iOS(.v17)/g' vendor/mlx-swift-examples/Package.swift
           grep -n "platforms:" vendor/mlx-swift-examples/Package.swift
+
+      - name: Fetch Mirage (stable-diffusion.cpp Metal XCFramework for iOS)
+        run: |
+          rm -rf vendor/Mirage
+          git clone --depth 1 https://github.com/haplollc/Mirage.git vendor/Mirage
+          mkdir -p vendor/Mirage/Frameworks
+          curl -fSL "https://github.com/haplollc/Mirage/releases/download/sdcpp-0.4.3/sdcpp.xcframework.zip" -o /tmp/sdcpp.xcframework.zip
+          ditto -x -k /tmp/sdcpp.xcframework.zip vendor/Mirage/Frameworks/
+          test -d vendor/Mirage/Frameworks/sdcpp.xcframework
+          rm -f /tmp/sdcpp.xcframework.zip
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -60,8 +51,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/DerivedData
-          key: ${{ runner.os }}-deriveddata-${{ hashFiles('project.yml') }}
+          key: ${{ runner.os }}-deriveddata-v2-${{ hashFiles('project.yml') }}
           restore-keys: |
+            ${{ runner.os }}-deriveddata-v2-
             ${{ runner.os }}-deriveddata-
 
       - name: Resolve SwiftPM dependencies
@@ -89,13 +81,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Package M4Studio.ipa
+      - name: Package M4Studio.ipa (with embedded iRAM+ entitlements)
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/M4Studio.app"
           test -d "$APP_PATH"
           rm -rf build/Payload build/M4Studio.ipa
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/M4Studio.app
+          # Embed increased-memory-limit & extended-virtual-addressing into the binary
+          # so iRAM+ / GetMoreRam / SideStore / paid Developer certs activate high-RAM mode automatically
+          codesign --force --sign - --entitlements M4Studio/M4Studio.entitlements build/Payload/M4Studio.app
+          codesign -d --entitlements :- build/Payload/M4Studio.app
           cd build
           zip -r -9 M4Studio.ipa Payload
           ls -lh M4Studio.ipa

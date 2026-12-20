@@ -13,6 +13,7 @@ enum ActiveEngineState: Equatable, Sendable {
     case purging
     case loadingDiffusion(String)
     case diffusionRunning(String)
+    case upscaling
 
     var label: String {
         switch self {
@@ -20,8 +21,9 @@ enum ActiveEngineState: Equatable, Sendable {
         case .loadingLLM(let name): return "LLM 로딩: \(name)"
         case .llmLoaded(let name): return "MLXLLM (\(name))"
         case .purging: return "메모리 비우는 중..."
-        case .loadingDiffusion(let name): return "이미지 엔진 로딩: \(name)"
-        case .diffusionRunning(let name): return "Diffusion (\(name))"
+        case .loadingDiffusion(let name): return "이미지 로딩: \(name)"
+        case .diffusionRunning(let name): return "추론 중: \(name)"
+        case .upscaling: return "Real-ESRGAN 2x 업스케일"
         }
     }
 }
@@ -41,6 +43,8 @@ struct MemorySnapshot: Sendable {
 struct ImagePipelineResult: Sendable {
     let pngData: Data
     let revisedPrompt: String
+    let width: Int
+    let height: Int
     let elapsedSeconds: Double
 }
 
@@ -48,14 +52,14 @@ enum PipelineStage: Int, CaseIterable, Sendable {
     case enhancePrompt = 0
     case purgeLLM = 1
     case generateImage = 2
-    case finalize = 3
+    case upscaleAndFinalize = 3
 
     var title: String {
         switch self {
-        case .enhancePrompt: return "1. MLX LLM 프롬프트 영문 강화"
-        case .purgeLLM: return "2. LLM 언로드 & GPU 캐시 비우기 (8GB 가드)"
-        case .generateImage: return "3. MLX Metal 이미지 생성 (4-bit 양자화)"
-        case .finalize: return "4. 결과 렌더링 완료"
+        case .enhancePrompt: return "1. 프롬프트 준비 (선택적 LLM 강화)"
+        case .purgeLLM: return "2. 이전 모델 언로드 & GPU 캐시 회수 (8GB 가드)"
+        case .generateImage: return "3. Z-Image-Turbo / Diffusion Metal 생성"
+        case .upscaleAndFinalize: return "4. 본체 언로드 → Real-ESRGAN 2배 업스케일 & 완료"
         }
     }
 }
@@ -65,6 +69,7 @@ enum PipelineStage: Int, CaseIterable, Sendable {
 final class MemoryOrchestrator {
     let llmEngine = LLMEngine()
     let diffusionEngine = DiffusionEngine()
+    let zImageEngine = ZImageEngine()
 
     private(set) var activeState: ActiveEngineState = .idle
     private(set) var snapshot = MemorySnapshot(
@@ -73,6 +78,12 @@ final class MemoryOrchestrator {
         mlxActiveBytes: 0,
         mlxCacheBytes: 0
     )
+    private(set) var peakAvailableGB: Double = Double(os_proc_available_memory()) / 1_073_741_824.0
+
+    var isIRAMPlusActive: Bool {
+        // On 8GB iPads, standard jetsam ceiling is ~4.5-4.9GB; increased-memory-limit pushes it above 5.0GB
+        peakAvailableGB >= 5.05
+    }
 
     private(set) var isBusy = false
     private(set) var currentPipelineStage: PipelineStage? = nil
@@ -97,7 +108,7 @@ final class MemoryOrchestrator {
     func applySafeDefaultMemoryLimits() {
         let physicalGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
         if physicalGB <= 9.0 {
-            Memory.cacheLimit = 64 * 1024 * 1024
+            Memory.cacheLimit = isIRAMPlusActive ? (128 * 1024 * 1024) : (64 * 1024 * 1024)
         } else {
             Memory.cacheLimit = 256 * 1024 * 1024
         }
@@ -113,12 +124,16 @@ final class MemoryOrchestrator {
     }
 
     func refreshMemorySnapshot() {
-        snapshot = MemorySnapshot(
+        let snap = MemorySnapshot(
             physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory,
             availableProcMemoryBytes: UInt64(os_proc_available_memory()),
             mlxActiveBytes: Memory.activeMemory,
             mlxCacheBytes: Memory.cacheMemory
         )
+        snapshot = snap
+        if snap.availableGB > peakAvailableGB {
+            peakAvailableGB = snap.availableGB
+        }
     }
 
     func clearError() {
@@ -134,13 +149,22 @@ final class MemoryOrchestrator {
         downloadDetail = ""
         isBusy = false
         activeState = .idle
-        lastStatusMessage = "다운로드가 취소되었습니다."
+        lastStatusMessage = "작업이 취소되었습니다."
     }
 
     func cachedSizeGB(for preset: LLMModelPreset) -> Double {
         let _ = cacheVersion
-        let bytes = llmEngine.cachedSizeBytes(for: preset.repoID)
-        return Double(bytes) / 1_073_741_824.0
+        return Double(llmEngine.cachedSizeBytes(for: preset.repoID)) / 1_073_741_824.0
+    }
+
+    func zImageCachedGB(for preset: DiffusionPresetKind) -> Double {
+        let _ = cacheVersion
+        return Double(zImageEngine.cachedSizeBytes(for: preset)) / 1_073_741_824.0
+    }
+
+    func zImageSharedAssetsGB() -> Double {
+        let _ = cacheVersion
+        return Double(zImageEngine.sharedAssetsSizeBytes()) / 1_073_741_824.0
     }
 
     func deleteCache(for preset: LLMModelPreset) {
@@ -154,6 +178,26 @@ final class MemoryOrchestrator {
             lastStatusMessage = "\(preset.displayName) 캐시를 삭제했습니다."
         } catch {
             lastError = "캐시 삭제 실패: \(error.localizedDescription)"
+        }
+    }
+
+    func deleteZImageCache(for preset: DiffusionPresetKind) {
+        do {
+            try zImageEngine.deleteCachedPreset(preset)
+            cacheVersion += 1
+            lastStatusMessage = "\(preset.displayName) GGUF를 삭제했습니다."
+        } catch {
+            lastError = "삭제 실패: \(error.localizedDescription)"
+        }
+    }
+
+    func deleteAllZImageCache() {
+        do {
+            try zImageEngine.deleteAllCache()
+            cacheVersion += 1
+            lastStatusMessage = "Z-Image / 업스케일러 캐시를 모두 삭제했습니다."
+        } catch {
+            lastError = "삭제 실패: \(error.localizedDescription)"
         }
     }
 
@@ -301,8 +345,10 @@ final class MemoryOrchestrator {
         prompt: String,
         negativePrompt: String,
         diffusionPreset: DiffusionPresetKind,
+        resolution: Int = 512,
         steps: Int,
         enhanceWithLLM: Bool,
+        enableUpscale2x: Bool = true,
         enhancerPreset: LLMModelPreset = ModelCatalog.defaultLLM,
         onStatus: @escaping @MainActor (String) -> Void,
         onProgress: @escaping @MainActor (Double) -> Void,
@@ -318,6 +364,7 @@ final class MemoryOrchestrator {
             currentPipelineStage = nil
             activeDownloadModelID = nil
             activeDownloadTitle = nil
+            cacheVersion += 1
             refreshMemorySnapshot()
         }
 
@@ -329,10 +376,10 @@ final class MemoryOrchestrator {
                 currentPipelineStage = .enhancePrompt
                 onStatus("1/4 MLX LLM 로드 & 영문 프롬프트 강화 중...")
                 try await prepareForLLM(enhancerPreset) { frac in
-                    Task { @MainActor in onProgress(frac * 0.2) }
+                    Task { @MainActor in onProgress(frac * 0.15) }
                 }
                 let enhancerInstruction = """
-                Rewrite the user's image idea into a single vivid, high-detail English Stable Diffusion prompt (under 60 words). Output ONLY the prompt text without quotes or explanation.
+                Rewrite the user's image idea into a single vivid, high-detail English image generation prompt (under 70 words). Output ONLY the prompt text without quotes or explanation.
                 """
                 let enhanced = try await llmEngine.generateSingleShot(
                     prompt: prompt,
@@ -343,10 +390,12 @@ final class MemoryOrchestrator {
                 }
             }
 
+            // Critical 8GB RAM Guard: unload any resident MLX LLM/Diffusion models before loading image engine
             currentPipelineStage = .purgeLLM
             activeState = .purging
-            onStatus("2/4 LLM 언로드 & GPU 메모리 회수 중...")
+            onStatus("2/4 이전 모델 언로드 & GPU 메모리 회수 중...")
             await llmEngine.unload()
+            await diffusionEngine.unload()
             Memory.clearCache()
             try? await Task.sleep(for: .milliseconds(300))
             refreshMemorySnapshot()
@@ -355,41 +404,73 @@ final class MemoryOrchestrator {
             activeState = .loadingDiffusion(diffusionPreset.displayName)
             activeDownloadTitle = diffusionPreset.displayName
             downloadFraction = 0
-            downloadDetail = "이미지 모델 준비/다운로드 중..."
-            onStatus("3/4 \(diffusionPreset.displayName) 로드 및 생성 중...")
-            Memory.cacheLimit = 1 * 1024 * 1024
+            downloadDetail = "모델 준비/다운로드 중..."
 
-            let cgImage = try await diffusionEngine.generate(
-                preset: diffusionPreset,
-                prompt: finalPrompt,
-                negativePrompt: negativePrompt,
-                steps: steps,
-                conserveMemory: true,
-                onStatus: { status in
-                    Task { @MainActor in
-                        self.activeState = .diffusionRunning(diffusionPreset.displayName)
-                        self.downloadDetail = status
-                        onStatus(status)
+            let cgImage: CGImage
+            if diffusionPreset.isZImage {
+                cgImage = try await zImageEngine.generate(
+                    preset: diffusionPreset,
+                    prompt: finalPrompt,
+                    negativePrompt: negativePrompt,
+                    resolution: resolution,
+                    steps: steps,
+                    enableUpscale2x: enableUpscale2x,
+                    onStatus: { status in
+                        Task { @MainActor in
+                            if status.contains("업스케일") {
+                                self.currentPipelineStage = .upscaleAndFinalize
+                                self.activeState = .upscaling
+                            } else {
+                                self.activeState = .diffusionRunning(diffusionPreset.displayName)
+                            }
+                            self.downloadDetail = status
+                            onStatus(status)
+                        }
+                    },
+                    onProgress: { frac, detail in
+                        Task { @MainActor in
+                            self.downloadFraction = frac
+                            self.downloadDetail = detail
+                            onProgress(0.2 + frac * 0.8)
+                        }
+                    },
+                    onPreviewImage: { img in
+                        Task { @MainActor in onPreviewImage(img) }
                     }
-                },
-                onProgress: { frac in
-                    Task { @MainActor in
-                        self.downloadFraction = frac
-                        onProgress(0.25 + frac * 0.75)
+                )
+            } else {
+                Memory.cacheLimit = 1 * 1024 * 1024
+                cgImage = try await diffusionEngine.generate(
+                    preset: diffusionPreset,
+                    prompt: finalPrompt,
+                    negativePrompt: negativePrompt,
+                    steps: steps,
+                    conserveMemory: true,
+                    onStatus: { status in
+                        Task { @MainActor in
+                            self.activeState = .diffusionRunning(diffusionPreset.displayName)
+                            self.downloadDetail = status
+                            onStatus(status)
+                        }
+                    },
+                    onProgress: { frac in
+                        Task { @MainActor in
+                            self.downloadFraction = frac
+                            onProgress(0.2 + frac * 0.8)
+                        }
+                    },
+                    onIntermediateImage: { img in
+                        Task { @MainActor in onPreviewImage(img) }
                     }
-                },
-                onIntermediateImage: { img in
-                    Task { @MainActor in onPreviewImage(img) }
-                }
-            )
+                )
+                await diffusionEngine.unload()
+                Memory.clearCache()
+            }
 
-            await diffusionEngine.unload()
-            Memory.clearCache()
             applySafeDefaultMemoryLimits()
             activeState = .idle
-
-            currentPipelineStage = .finalize
-            onStatus("4/4 완료")
+            currentPipelineStage = .upscaleAndFinalize
+            onStatus("완료 (\(cgImage.width)×\(cgImage.height))")
             onProgress(1.0)
             onPreviewImage(cgImage)
 
@@ -401,6 +482,8 @@ final class MemoryOrchestrator {
             return ImagePipelineResult(
                 pngData: pngData,
                 revisedPrompt: finalPrompt,
+                width: cgImage.width,
+                height: cgImage.height,
                 elapsedSeconds: Date().timeIntervalSince(startTime)
             )
         } catch {
@@ -422,8 +505,10 @@ final class MemoryOrchestrator {
             prompt: prompt,
             negativePrompt: "",
             diffusionPreset: preset,
+            resolution: 512,
             steps: safeSteps,
             enhanceWithLLM: enhanceWithLLM,
+            enableUpscale2x: preset.isZImage,
             onStatus: { _ in },
             onProgress: { _ in },
             onPreviewImage: { _ in }
