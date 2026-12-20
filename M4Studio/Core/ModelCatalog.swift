@@ -135,20 +135,28 @@ enum ZImageResolutionPreset: Int, CaseIterable, Identifiable, Sendable {
 enum ModelCatalog {
     static let llmPresets: [LLMModelPreset] = [
         LLMModelPreset(
+            id: "qwen3.5-4b",
+            displayName: "Qwen3.5 4B (4-bit · 최신 권장)",
+            repoID: "mlx-community/Qwen3.5-4B-4bit",
+            estimatedRAMGB: 2.9,
+            memoryTier: .optimal,
+            summary: "8GB M4 아이패드 최신 주력 Qwen · 한국어·코딩·추론 대폭 강화 (2.85 GB)"
+        ),
+        LLMModelPreset(
+            id: "qwen3.5-2b",
+            displayName: "Qwen3.5 2B (4-bit · 초고속)",
+            repoID: "mlx-community/Qwen3.5-2B-4bit",
+            estimatedRAMGB: 1.7,
+            memoryTier: .light,
+            summary: "가볍고 초고속 응답 · 메모리 여유 넉넉 (1.63 GB)"
+        ),
+        LLMModelPreset(
             id: "qwen3-4b",
             displayName: "Qwen3 4B (4-bit)",
             repoID: "mlx-community/Qwen3-4B-4bit",
             estimatedRAMGB: 2.6,
             memoryTier: .optimal,
-            summary: "한국어·코딩·프롬프트 강화 균형 최상 (M4 ~50 tok/s)"
-        ),
-        LLMModelPreset(
-            id: "qwen2.5-3b",
-            displayName: "Qwen2.5 3B Instruct (4-bit)",
-            repoID: "mlx-community/Qwen2.5-3B-Instruct-4bit",
-            estimatedRAMGB: 2.0,
-            memoryTier: .light,
-            summary: "빠른 응답과 넉넉한 메모리 여유"
+            summary: "안정적인 구세대 4B 모델 (2.26 GB)"
         ),
         LLMModelPreset(
             id: "gemma3-1b",
@@ -156,7 +164,7 @@ enum ModelCatalog {
             repoID: "mlx-community/gemma-3-1b-it-qat-4bit",
             estimatedRAMGB: 0.9,
             memoryTier: .light,
-            summary: "초고속 경량 모델 · 즉시 로드 및 프롬프트 보조"
+            summary: "초경량 테스트/즉시 응답용 (0.9 GB)"
         ),
         LLMModelPreset(
             id: "qwen3-8b",
