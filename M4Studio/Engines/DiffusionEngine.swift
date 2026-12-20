@@ -25,6 +25,8 @@ final class DiffusionEngine {
             .presetSDXLTurbo
         case .sd21Base:
             .presetStableDiffusion21Base
+        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K:
+            .presetSDXLTurbo
         }
 
         onStatus("모델 가중치 확인/다운로드 중...")
