@@ -159,6 +159,13 @@ private final class FileStreamDownloader: NSObject, URLSessionDownloadDelegate, 
     }
 }
 
+struct ZImageGenerationOutput: Sendable {
+    let image: CGImage
+    let loadSeconds: Double
+    let generateSeconds: Double
+    let upscaleSeconds: Double
+}
+
 @MainActor
 final class ZImageEngine {
     static let textEncoderFilename = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
@@ -257,11 +264,14 @@ final class ZImageEngine {
         negativePrompt: String,
         resolution: Int,
         steps: Int,
+        useFullVAE: Bool,
+        useMetalTurbo: Bool,
+        enableLivePreview: Bool,
         enableUpscale2x: Bool,
         onStatus: @escaping @Sendable (String) -> Void,
         onProgress: @escaping @Sendable (Double, String) -> Void,
         onPreviewImage: @escaping @Sendable (CGImage) -> Void
-    ) async throws -> CGImage {
+    ) async throws -> ZImageGenerationOutput {
         guard let ggufName = preset.zImageGGUFFilename,
               let ggufURL = preset.zImageGGUFDownloadURL
         else {
@@ -290,17 +300,19 @@ final class ZImageEngine {
         let vaeURL = try await ensureFile(
             remoteURL: Self.vaeURL,
             filename: Self.vaeFilename,
-            label: "Flux VAE (ae.safetensors)",
+            label: "Flux 풀 VAE (ae.safetensors)",
             onStatus: onStatus,
             onDownloadProgress: onProgress
         )
-        let previewURL = try await ensureFile(
-            remoteURL: Self.taePreviewURL,
-            filename: Self.taePreviewFilename,
-            label: "실시간 프리뷰 디코더 (taef1)",
-            onStatus: onStatus,
-            onDownloadProgress: onProgress
-        )
+        let previewURL: URL? = (!useFullVAE || enableLivePreview)
+            ? try await ensureFile(
+                remoteURL: Self.taePreviewURL,
+                filename: Self.taePreviewFilename,
+                label: "TAE 디코더/프리뷰 (taef1)",
+                onStatus: onStatus,
+                onDownloadProgress: onProgress
+            )
+            : nil
 
         var upscalerModelURL: URL? = nil
         if enableUpscale2x {
@@ -313,34 +325,59 @@ final class ZImageEngine {
             )
         }
 
-        // 2. Run Z-Image-Turbo inside an isolated scope so Mirage.Engine frees all GB of RAM
-        //    immediately upon returning (before running optional Real-ESRGAN 2x upscaler!)
+        // 2. Configure Metal performance knobs BEFORE creating Mirage.Engine
+        //    MirageC.cpp uses setenv("GGML_METAL_N_CB", "32", 0), so setting it to "2" first
+        //    removes the >2 command buffer Metal slowdown.
         NativeLogCapture.shared.startIfNeeded()
         NativeLogCapture.shared.clear()
 
+        if useMetalTurbo {
+            setenv("GGML_METAL_N_CB", "2", 1)
+            // Runs Qwen3-4B text encoder + Full Flux VAE on Apple M4 10-core Metal GPU
+            setenv("MIRAGE_BACKEND", "controlnet=cpu", 1)
+        } else {
+            setenv("GGML_METAL_N_CB", "4", 1)
+            unsetenv("MIRAGE_BACKEND")
+        }
+
+        var loadSec: Double = 0
+        var genSec: Double = 0
+        var upscaleSec: Double = 0
+
         let baseImage: CGImage = try await {
-            // Official Mirage iOS Quick Start: pass taef1 as taeDecoder (23MB vs 1.4GB VAE decode)
-            let files = ModelFiles(
+            var files = ModelFiles(
                 diffusionModel: diffusionURL,
                 vae: vaeURL,
                 textEncoder: textEncoderURL,
-                taeDecoder: previewURL
+                taeDecoder: useFullVAE ? nil : previewURL
             )
+            if useFullVAE && enableLivePreview {
+                files.previewDecoder = previewURL
+            }
 
-            onStatus("Z-Image-Turbo 엔진 로드 중 (Mirage Metal + disk offload)...")
-            onProgress(0.05, "GGUF + Metal 초기화 중...")
+            let modeDesc = useMetalTurbo ? "M4 Metal 풀가속" : "저메모리 CPU 보조"
+            let vaeDesc = useFullVAE ? "풀 Flux VAE" : "경량 TAE"
+            onStatus("Z-Image-Turbo 로드 중 (\(modeDesc) · \(vaeDesc))...")
+            onProgress(0.05, "엔진 초기화 중 (\(modeDesc))...")
+
+            let clampedSteps = max(1, min(steps, preset.maxSteps8GB))
+            Mirage.setProgressCallback { step, total, stepTime in
+                let denom = max(1, total > 0 ? total : clampedSteps)
+                let frac = min(0.92, 0.08 + 0.84 * (Double(step) / Double(denom)))
+                onProgress(frac, String(format: "M4 추론 스텝 %d/%d (%.1f초/스텝 · %dx%d)", step, denom, stepTime, resolution, resolution))
+            }
+            defer { Mirage.setProgressCallback(nil) }
 
             do {
-                // decodeOnMetal: false keeps VAE/TAE decode memory-safe on 8GB iPadOS
+                let tLoadStart = Date()
                 let engine = try await Task.detached(priority: .userInitiated) {
-                    try Engine(models: files, decodeOnMetal: false)
+                    try Engine(models: files, decodeOnMetal: useMetalTurbo)
                 }.value
+                loadSec = Date().timeIntervalSince(tLoadStart)
 
                 try Task.checkCancellation()
 
-                let clampedSteps = max(1, min(steps, preset.maxSteps8GB))
                 let randomSeed = Int64.random(in: 1...2_147_483_646)
-                // Z-Image-Turbo distills CFG=1.0; pass negativePrompt: nil just like MirageTests
                 let req = GenerationRequest(
                     prompt: prompt,
                     negativePrompt: nil,
@@ -351,12 +388,17 @@ final class ZImageEngine {
                     seed: randomSeed
                 )
 
-                onStatus("Z-Image-Turbo Metal 추론 중 (\(resolution)×\(resolution), \(clampedSteps) steps)...")
-                let generated = try await engine.generate(req, previewEvery: 1) { step, previewCG in
-                    let frac = min(0.92, Double(step) / Double(clampedSteps))
-                    onProgress(frac, "Z-Image-Turbo 스텝 \(step)/\(clampedSteps) (\(resolution)×\(resolution))")
-                    onPreviewImage(previewCG)
+                onStatus("Z-Image-Turbo 추론 중 (\(resolution)×\(resolution), \(clampedSteps) steps, \(vaeDesc))...")
+                let tGenStart = Date()
+                let generated: CGImage
+                if enableLivePreview {
+                    generated = try await engine.generate(req, previewEvery: 2) { _, previewCG in
+                        onPreviewImage(previewCG)
+                    }
+                } else {
+                    generated = try await engine.generate(req)
                 }
+                genSec = Date().timeIntervalSince(tGenStart)
                 return generated
             } catch is CancellationError {
                 throw CancellationError()
@@ -377,7 +419,12 @@ final class ZImageEngine {
         // 3. Optional post-processing 2x Real-ESRGAN upscale AFTER Z-Image-Turbo is fully unloaded!
         guard enableUpscale2x, let upscalerModelURL else {
             onProgress(1.0, "생성 완료 (\(baseImage.width)×\(baseImage.height))")
-            return baseImage
+            return ZImageGenerationOutput(
+                image: baseImage,
+                loadSeconds: loadSec,
+                generateSeconds: genSec,
+                upscaleSeconds: 0
+            )
         }
 
         onStatus("Z-Image 메모리 해제 완료 → Real-ESRGAN 2배 업스케일 중...")
@@ -385,17 +432,29 @@ final class ZImageEngine {
         try? await Task.sleep(for: .milliseconds(250))
 
         do {
+            let tUpStart = Date()
             let upscaled: CGImage = try await Task.detached(priority: .userInitiated) {
                 let upscaler = try Upscaler(modelURL: upscalerModelURL, tileSize: 256)
                 return try upscaler.upscale(baseImage, factor: 2)
             }.value
+            upscaleSec = Date().timeIntervalSince(tUpStart)
             onProgress(1.0, "2배 업스케일 완료 (\(upscaled.width)×\(upscaled.height))")
-            return upscaled
+            return ZImageGenerationOutput(
+                image: upscaled,
+                loadSeconds: loadSec,
+                generateSeconds: genSec,
+                upscaleSeconds: upscaleSec
+            )
         } catch {
             let msg = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
             onStatus("업스케일 건너뜀 (원본 유지): \(msg)")
             onProgress(1.0, "원본 생성 완료 (\(baseImage.width)×\(baseImage.height))")
-            return baseImage
+            return ZImageGenerationOutput(
+                image: baseImage,
+                loadSeconds: loadSec,
+                generateSeconds: genSec,
+                upscaleSeconds: 0
+            )
         }
     }
 }

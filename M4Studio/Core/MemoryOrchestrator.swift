@@ -46,6 +46,7 @@ struct ImagePipelineResult: Sendable {
     let width: Int
     let height: Int
     let elapsedSeconds: Double
+    let timingBreakdown: String
 }
 
 enum PipelineStage: Int, CaseIterable, Sendable {
@@ -345,9 +346,12 @@ final class MemoryOrchestrator {
         prompt: String,
         negativePrompt: String,
         diffusionPreset: DiffusionPresetKind,
-        resolution: Int = 512,
+        resolution: Int = 768,
         steps: Int,
         enhanceWithLLM: Bool,
+        useFullVAE: Bool = true,
+        useMetalTurbo: Bool = true,
+        enableLivePreview: Bool = false,
         enableUpscale2x: Bool = true,
         enhancerPreset: LLMModelPreset = ModelCatalog.defaultLLM,
         onStatus: @escaping @MainActor (String) -> Void,
@@ -407,13 +411,17 @@ final class MemoryOrchestrator {
             downloadDetail = "모델 준비/다운로드 중..."
 
             let cgImage: CGImage
+            var timingText = ""
             if diffusionPreset.isZImage {
-                cgImage = try await zImageEngine.generate(
+                let zOut = try await zImageEngine.generate(
                     preset: diffusionPreset,
                     prompt: finalPrompt,
                     negativePrompt: negativePrompt,
                     resolution: resolution,
                     steps: steps,
+                    useFullVAE: useFullVAE,
+                    useMetalTurbo: useMetalTurbo,
+                    enableLivePreview: enableLivePreview,
                     enableUpscale2x: enableUpscale2x,
                     onStatus: { status in
                         Task { @MainActor in
@@ -438,6 +446,12 @@ final class MemoryOrchestrator {
                         Task { @MainActor in onPreviewImage(img) }
                     }
                 )
+                cgImage = zOut.image
+                if zOut.upscaleSeconds > 0 {
+                    timingText = String(format: "로드 %.1fs · 생성 %.1fs · 업스케일 %.1fs", zOut.loadSeconds, zOut.generateSeconds, zOut.upscaleSeconds)
+                } else {
+                    timingText = String(format: "로드 %.1fs · 생성 %.1fs", zOut.loadSeconds, zOut.generateSeconds)
+                }
             } else {
                 Memory.cacheLimit = 1 * 1024 * 1024
                 cgImage = try await diffusionEngine.generate(
@@ -484,7 +498,8 @@ final class MemoryOrchestrator {
                 revisedPrompt: finalPrompt,
                 width: cgImage.width,
                 height: cgImage.height,
-                elapsedSeconds: Date().timeIntervalSince(startTime)
+                elapsedSeconds: Date().timeIntervalSince(startTime),
+                timingBreakdown: timingText
             )
         } catch {
             activeState = .idle

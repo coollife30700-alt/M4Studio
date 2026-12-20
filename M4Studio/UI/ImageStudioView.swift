@@ -7,10 +7,13 @@ struct ImageStudioView: View {
 
     @State private var prompt = "A photorealistic rainy Seoul Euljiro narrow alleyway at night, glowing neon Korean signs reflecting on wet asphalt, cinematic moody lighting, 35mm film lens, sharp focus"
     @State private var negativePrompt = "blurry, low quality, distorted, watermark"
-    @State private var selectedPreset: DiffusionPresetKind = ModelCatalog.defaultDiffusion
-    @State private var resolution: ZImageResolutionPreset = .px512
-    @State private var steps: Double = 8
+    @State private var selectedPreset: DiffusionPresetKind = .zImageQ4KM
+    @State private var resolution: ZImageResolutionPreset = .px768
+    @State private var steps: Double = 9
     @State private var enhanceWithLLM = false
+    @State private var useFullVAE = true
+    @State private var useMetalTurbo = true
+    @State private var enableLivePreview = false
     @State private var enableUpscale2x = true
 
     @State private var statusText = "대기 중"
@@ -101,6 +104,36 @@ struct ImageStudioView: View {
                             }
                         }
                         .pickerStyle(.menu)
+
+                        Toggle(isOn: $useFullVAE) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("풀 Flux VAE 디코딩 (최고 화질)")
+                                    .font(.subheadline.weight(.medium))
+                                Text("10MB 경량 근사(taef1) 대신 335MB 풀 VAE로 피부·눈·질감을 선명하게 디코딩합니다.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Toggle(isOn: $useMetalTurbo) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("M4 Metal 풀가속 (속도 대폭 향상)")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Qwen3-4B 인코더 + VAE까지 M4 GPU로 실행하고 n_cb=2로 최적화합니다.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Toggle(isOn: $enableLivePreview) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("실시간 스텝 프리뷰 (끄면 더 빠름)")
+                                    .font(.subheadline.weight(.medium))
+                                Text("켜면 2스텝마다 중간 그림을 보여줍니다. 꺼도 상단 스텝 진행률은 표시됩니다.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
 
                         Toggle(isOn: $enableUpscale2x) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -274,6 +307,9 @@ struct ImageStudioView: View {
         let res = resolution.rawValue
         let stepCount = Int(steps)
         let useLLM = enhanceWithLLM
+        let fullVAE = useFullVAE
+        let turbo = useMetalTurbo
+        let livePrev = enableLivePreview
         let useUpscale = enableUpscale2x && preset.isZImage
 
         Task {
@@ -285,6 +321,9 @@ struct ImageStudioView: View {
                     resolution: res,
                     steps: stepCount,
                     enhanceWithLLM: useLLM,
+                    useFullVAE: fullVAE,
+                    useMetalTurbo: turbo,
+                    enableLivePreview: livePrev,
                     enableUpscale2x: useUpscale,
                     onStatus: { text in
                         self.statusText = text
@@ -297,7 +336,11 @@ struct ImageStudioView: View {
                     }
                 )
                 self.revisedPrompt = result.revisedPrompt
-                self.elapsedText = String(format: "완료 · %d×%d · %.1f초", result.width, result.height, result.elapsedSeconds)
+                if result.timingBreakdown.isEmpty {
+                    self.elapsedText = String(format: "완료 · %d×%d · %.1f초", result.width, result.height, result.elapsedSeconds)
+                } else {
+                    self.elapsedText = String(format: "완료 · %d×%d · 총 %.1f초 (%@)", result.width, result.height, result.elapsedSeconds, result.timingBreakdown)
+                }
             } catch {
                 self.errorMessage = "생성 실패: \(MemoryOrchestrator.formatError(error))"
                 self.statusText = "오류 발생"
