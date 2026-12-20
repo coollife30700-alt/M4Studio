@@ -6,3 +6,4 @@ DerivedData/
 *.xcarchive
 .swiftpm/
 Package.resolved
+vendor/

@@ -46,6 +46,13 @@ jobs:
               f.write(text)
           PY
 
+      - name: Fetch and patch mlx-swift-examples for iOS 17+
+        run: |
+          rm -rf vendor/mlx-swift-examples
+          git clone --depth 1 https://github.com/ml-explore/mlx-swift-examples.git vendor/mlx-swift-examples
+          sed -i '' 's/\.iOS(\.v16)/.iOS(.v17)/g' vendor/mlx-swift-examples/Package.swift
+          grep -n "platforms:" vendor/mlx-swift-examples/Package.swift
+
       - name: Generate Xcode project
         run: xcodegen generate
 

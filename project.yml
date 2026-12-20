@@ -14,8 +14,7 @@ packages:
     url: https://github.com/ml-explore/mlx-swift-lm
     exactVersion: 3.31.4
   mlx-swift-examples:
-    url: https://github.com/ml-explore/mlx-swift-examples
-    branch: main
+    path: vendor/mlx-swift-examples
   swift-huggingface:
     url: https://github.com/huggingface/swift-huggingface
     from: 0.9.0
