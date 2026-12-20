@@ -3,10 +3,6 @@ import SwiftUI
 struct ModelsView: View {
     var orchestrator: MemoryOrchestrator
 
-    @State private var loadingID: String? = nil
-    @State private var progress: Double = 0
-    @State private var statusBanner: String? = nil
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -31,19 +27,24 @@ struct ModelsView: View {
                             .disabled(orchestrator.isBusy)
                         }
 
-                        if let statusBanner {
-                            Text(statusBanner)
+                        if let msg = orchestrator.lastStatusMessage {
+                            Text(msg)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.green)
                         }
                     }
                 }
 
                 GroupBox("로컬 LLM 프리셋 (MLX Swift · 4-bit)") {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         ForEach(ModelCatalog.llmPresets) { preset in
+                            let cachedGB = orchestrator.cachedSizeGB(for: preset)
+                            let isInstalled = cachedGB >= 0.05
+                            let isLoaded = orchestrator.llmEngine.loadedPreset?.id == preset.id
+                            let isDownloadingThis = orchestrator.activeDownloadModelID == preset.id
+
                             HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         Text(preset.displayName)
                                             .font(.subheadline.weight(.semibold))
@@ -53,24 +54,53 @@ struct ModelsView: View {
                                             .padding(.vertical, 2)
                                             .background(tierColor(preset.memoryTier).opacity(0.16), in: Capsule())
                                             .foregroundStyle(tierColor(preset.memoryTier))
+                                        if isInstalled {
+                                            Text(String(format: "✓ 설치됨 (%.2f GB)", cachedGB))
+                                                .font(.caption2.weight(.medium))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.green.opacity(0.16), in: Capsule())
+                                                .foregroundStyle(.green)
+                                        }
                                     }
-                                    Text("\(preset.repoID) · 약 \(String(format: "%.1f", preset.estimatedRAMGB)) GB")
+                                    Text("\(preset.repoID) · 필요 약 \(String(format: "%.1f", preset.estimatedRAMGB)) GB")
                                         .font(.caption2.monospaced())
                                         .foregroundStyle(.secondary)
                                     Text(preset.summary)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
+
                                 Spacer()
-                                if loadingID == preset.id {
-                                    ProgressView(value: progress)
-                                        .frame(width: 80)
-                                } else {
-                                    Button(orchestrator.llmEngine.loadedPreset?.id == preset.id ? "로드됨" : "다운로드 / 로드") {
-                                        preloadLLM(preset)
+
+                                if isDownloadingThis {
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            ProgressView().controlSize(.small)
+                                            Text("\(Int(orchestrator.downloadFraction * 100))%")
+                                                .font(.caption.monospacedDigit().weight(.bold))
+                                        }
+                                        ProgressView(value: orchestrator.downloadFraction)
+                                            .frame(width: 110)
                                     }
-                                    .buttonStyle(.bordered)
-                                    .disabled(orchestrator.isBusy || orchestrator.llmEngine.loadedPreset?.id == preset.id)
+                                } else {
+                                    HStack(spacing: 8) {
+                                        if isInstalled {
+                                            Button(role: .destructive) {
+                                                orchestrator.deleteCache(for: preset)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .disabled(orchestrator.isBusy)
+                                        }
+
+                                        Button(isLoaded ? "메모리 로드됨" : (isInstalled ? "메모리 로드" : "다운로드 / 로드")) {
+                                            orchestrator.startPreloadLLM(preset)
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .disabled(orchestrator.isBusy || isLoaded)
+                                    }
                                 }
                             }
                             if preset.id != ModelCatalog.llmPresets.last?.id {
@@ -134,23 +164,6 @@ struct ModelsView: View {
         switch tier {
         case .optimal, .light: return .green
         case .tight: return .orange
-        }
-    }
-
-    private func preloadLLM(_ preset: LLMModelPreset) {
-        loadingID = preset.id
-        progress = 0
-        statusBanner = "\(preset.displayName) 준비 중..."
-        Task {
-            do {
-                try await orchestrator.prepareForLLM(preset) { frac in
-                    Task { @MainActor in self.progress = frac }
-                }
-                statusBanner = "\(preset.displayName) 로드 완료!"
-            } catch {
-                statusBanner = "로드 실패: \(error.localizedDescription)"
-            }
-            loadingID = nil
         }
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum WorkspaceTab: String, CaseIterable, Identifiable {
     case image = "이미지 스튜디오"
@@ -31,7 +32,7 @@ struct ContentView: View {
     var orchestrator: MemoryOrchestrator
     var apiServer: LocalAPIServer
 
-    @State private var selectedTab: WorkspaceTab? = .image
+    @State private var selectedTab: WorkspaceTab? = .models
 
     var body: some View {
         NavigationSplitView {
@@ -53,17 +54,73 @@ struct ContentView: View {
                 sidebarMemoryCard
             }
         } detail: {
-            Group {
-                switch selectedTab ?? .image {
-                case .image:
-                    ImageStudioView(orchestrator: orchestrator)
-                case .chat:
-                    ChatView(orchestrator: orchestrator)
-                case .api:
-                    LocalAPIView(orchestrator: orchestrator, apiServer: apiServer)
-                case .models:
-                    ModelsView(orchestrator: orchestrator)
+            VStack(spacing: 0) {
+                // Global Download HUD (visible across ALL tabs!)
+                if let dlTitle = orchestrator.activeDownloadTitle {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("다운로드/로딩 중: \(dlTitle)")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text("\(Int(orchestrator.downloadFraction * 100))%")
+                                .font(.caption.monospacedDigit().weight(.bold))
+                            Button("취소") {
+                                orchestrator.cancelActiveDownload()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        ProgressView(value: orchestrator.downloadFraction)
+                        Text(orchestrator.downloadDetail)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .background(Color.accentColor.opacity(0.12))
+                    Divider()
                 }
+
+                // Global Error Banner (bright red, copyable exact error!)
+                if let err = orchestrator.lastError {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("복사") {
+                            UIPasteboard.general.string = err
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button {
+                            orchestrator.clearError()
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(12)
+                    .background(Color.red.opacity(0.12))
+                    Divider()
+                }
+
+                Group {
+                    switch selectedTab ?? .models {
+                    case .image:
+                        ImageStudioView(orchestrator: orchestrator)
+                    case .chat:
+                        ChatView(orchestrator: orchestrator)
+                    case .api:
+                        LocalAPIView(orchestrator: orchestrator, apiServer: apiServer)
+                    case .models:
+                        ModelsView(orchestrator: orchestrator)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {

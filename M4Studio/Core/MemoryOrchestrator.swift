@@ -78,6 +78,15 @@ final class MemoryOrchestrator {
     private(set) var currentPipelineStage: PipelineStage? = nil
     private(set) var lastStatusMessage: String? = nil
 
+    // Global Download & Error HUD state (persists across tab switches!)
+    private(set) var activeDownloadModelID: String? = nil
+    private(set) var activeDownloadTitle: String? = nil
+    private(set) var downloadFraction: Double = 0
+    private(set) var downloadDetail: String = ""
+    private(set) var lastError: String? = nil
+    private(set) var cacheVersion: Int = 0
+
+    private var activeTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
 
     init() {
@@ -88,7 +97,6 @@ final class MemoryOrchestrator {
     func applySafeDefaultMemoryLimits() {
         let physicalGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
         if physicalGB <= 9.0 {
-            // 8GB iPad Pro M4 conservative defaults so iPadOS Jetsam doesn't kill the app
             Memory.cacheLimit = 64 * 1024 * 1024
         } else {
             Memory.cacheLimit = 256 * 1024 * 1024
@@ -113,6 +121,42 @@ final class MemoryOrchestrator {
         )
     }
 
+    func clearError() {
+        lastError = nil
+    }
+
+    func cancelActiveDownload() {
+        activeTask?.cancel()
+        activeTask = nil
+        activeDownloadModelID = nil
+        activeDownloadTitle = nil
+        downloadFraction = 0
+        downloadDetail = ""
+        isBusy = false
+        activeState = .idle
+        lastStatusMessage = "다운로드가 취소되었습니다."
+    }
+
+    func cachedSizeGB(for preset: LLMModelPreset) -> Double {
+        let _ = cacheVersion
+        let bytes = llmEngine.cachedSizeBytes(for: preset.repoID)
+        return Double(bytes) / 1_073_741_824.0
+    }
+
+    func deleteCache(for preset: LLMModelPreset) {
+        do {
+            try llmEngine.deleteCache(for: preset.repoID)
+            cacheVersion += 1
+            if activeState == .llmLoaded(preset.displayName) {
+                activeState = .idle
+            }
+            refreshMemorySnapshot()
+            lastStatusMessage = "\(preset.displayName) 캐시를 삭제했습니다."
+        } catch {
+            lastError = "캐시 삭제 실패: \(error.localizedDescription)"
+        }
+    }
+
     func purgeAll() async {
         activeState = .purging
         await llmEngine.unload()
@@ -124,7 +168,39 @@ final class MemoryOrchestrator {
         lastStatusMessage = "모든 모델과 GPU 캐시를 비웠습니다."
     }
 
-    func prepareForLLM(_ preset: LLMModelPreset, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
+    func startPreloadLLM(_ preset: LLMModelPreset) {
+        guard !isBusy else {
+            lastError = "이미 다른 작업(\(activeState.label))이 진행 중입니다."
+            return
+        }
+        lastError = nil
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            self.isBusy = true
+            defer {
+                self.isBusy = false
+                self.activeDownloadModelID = nil
+                self.activeDownloadTitle = nil
+                self.cacheVersion += 1
+                self.refreshMemorySnapshot()
+            }
+            do {
+                try await self.prepareForLLM(preset)
+                self.lastStatusMessage = "\(preset.displayName) 다운로드 및 로드 완료!"
+            } catch is CancellationError {
+                self.activeState = .idle
+                self.lastStatusMessage = "다운로드가 취소되었습니다."
+            } catch {
+                self.activeState = .idle
+                self.lastError = "[\(preset.displayName)] 다운로드/로드 실패: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func prepareForLLM(
+        _ preset: LLMModelPreset,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws {
         if diffusionEngine.isLoaded {
             activeState = .purging
             await diffusionEngine.unload()
@@ -133,9 +209,43 @@ final class MemoryOrchestrator {
         }
         applySafeDefaultMemoryLimits()
         activeState = .loadingLLM(preset.displayName)
-        try await llmEngine.load(preset: preset, progress: progress)
-        activeState = .llmLoaded(preset.displayName)
-        refreshMemorySnapshot()
+        activeDownloadModelID = preset.id
+        activeDownloadTitle = preset.displayName
+        downloadFraction = 0
+        downloadDetail = "Hugging Face 연결 중... (\(preset.repoID))"
+
+        do {
+            try await llmEngine.load(preset: preset) { info in
+                progress(info.fraction)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.downloadFraction = info.fraction
+                    if info.totalUnitCount > 1024 * 1024 {
+                        let doneMB = Double(info.completedUnitCount) / 1_048_576.0
+                        let totalMB = Double(info.totalUnitCount) / 1_048_576.0
+                        self.downloadDetail = String(format: "%.0f / %.0f MB (%.0f%%)", doneMB, totalMB, info.fraction * 100)
+                    } else if !info.detail.isEmpty {
+                        self.downloadDetail = "\(info.detail) (\(Int(info.fraction * 100))%)"
+                    } else {
+                        self.downloadDetail = "다운로드/로딩 중... \(Int(info.fraction * 100))%"
+                    }
+                }
+            }
+            activeDownloadModelID = nil
+            activeDownloadTitle = nil
+            downloadFraction = 1.0
+            downloadDetail = ""
+            cacheVersion += 1
+            activeState = .llmLoaded(preset.displayName)
+            refreshMemorySnapshot()
+        } catch {
+            activeDownloadModelID = nil
+            activeDownloadTitle = nil
+            downloadFraction = 0
+            downloadDetail = ""
+            activeState = .idle
+            throw error
+        }
     }
 
     func streamChat(
@@ -149,18 +259,24 @@ final class MemoryOrchestrator {
             throw NSError(domain: "M4Studio", code: 409, userInfo: [NSLocalizedDescriptionKey: "다른 AI 작업이 진행 중입니다."])
         }
         isBusy = true
+        lastError = nil
         defer {
             isBusy = false
             refreshMemorySnapshot()
         }
 
-        try await prepareForLLM(preset, progress: onDownloadProgress)
-        let fullText = try await llmEngine.streamRespond(
-            prompt: prompt,
-            systemPrompt: systemPrompt,
-            onToken: onToken
-        )
-        return fullText
+        do {
+            try await prepareForLLM(preset, progress: onDownloadProgress)
+            let fullText = try await llmEngine.streamRespond(
+                prompt: prompt,
+                systemPrompt: systemPrompt,
+                onToken: onToken
+            )
+            return fullText
+        } catch {
+            lastError = "[\(preset.displayName)] 오류: \(error.localizedDescription)"
+            throw error
+        }
     }
 
     func completeChatForAPI(messages: [(role: String, content: String)], modelID: String?) async throws -> (text: String, model: String) {
@@ -181,10 +297,6 @@ final class MemoryOrchestrator {
         return (text, preset.id)
     }
 
-    /// 8GB Smart Swap Pipeline:
-    /// 1) Optionally enhance prompt via lightweight 4B LLM
-    /// 2) Unload LLM + MLX.Memory.clearCache() so Jetsam won't kill the app
-    /// 3) Load quantized MLX Stable Diffusion (conserveMemory: true) and generate image
     func runImagePipeline(
         prompt: String,
         negativePrompt: String,
@@ -200,89 +312,102 @@ final class MemoryOrchestrator {
             throw NSError(domain: "M4Studio", code: 409, userInfo: [NSLocalizedDescriptionKey: "다른 AI 작업이 진행 중입니다."])
         }
         isBusy = true
+        lastError = nil
         defer {
             isBusy = false
             currentPipelineStage = nil
+            activeDownloadModelID = nil
+            activeDownloadTitle = nil
             refreshMemorySnapshot()
         }
 
-        let startTime = Date()
-        var finalPrompt = prompt
+        do {
+            let startTime = Date()
+            var finalPrompt = prompt
 
-        if enhanceWithLLM {
-            currentPipelineStage = .enhancePrompt
-            onStatus("1/4 MLX LLM으로 영문 프롬프트 강화 중...")
-            try await prepareForLLM(enhancerPreset) { frac in
-                Task { @MainActor in onProgress(frac * 0.2) }
-            }
-            let enhancerInstruction = """
-            Rewrite the user's image idea into a single vivid, high-detail English Stable Diffusion prompt (under 60 words). Output ONLY the prompt text without quotes or explanation.
-            """
-            let enhanced = try await llmEngine.generateSingleShot(
-                prompt: prompt,
-                systemPrompt: enhancerInstruction
-            ).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !enhanced.isEmpty {
-                finalPrompt = enhanced
-            }
-        }
-
-        // Critical 8GB RAM Guard: always unload LLM and flush Metal cache before loading Diffusion
-        currentPipelineStage = .purgeLLM
-        activeState = .purging
-        onStatus("2/4 LLM 언로드 & GPU 메모리 회수 중...")
-        await llmEngine.unload()
-        Memory.clearCache()
-        try? await Task.sleep(for: .milliseconds(300))
-        refreshMemorySnapshot()
-
-        // Configure tight cache limit for 8GB Diffusion run
-        currentPipelineStage = .generateImage
-        activeState = .loadingDiffusion(diffusionPreset.displayName)
-        onStatus("3/4 \(diffusionPreset.displayName) 로드 및 생성 중...")
-        Memory.cacheLimit = 1 * 1024 * 1024
-
-        let cgImage = try await diffusionEngine.generate(
-            preset: diffusionPreset,
-            prompt: finalPrompt,
-            negativePrompt: negativePrompt,
-            steps: steps,
-            conserveMemory: true,
-            onStatus: { status in
-                Task { @MainActor in
-                    self.activeState = .diffusionRunning(diffusionPreset.displayName)
-                    onStatus(status)
+            if enhanceWithLLM {
+                currentPipelineStage = .enhancePrompt
+                onStatus("1/4 MLX LLM 로드 & 영문 프롬프트 강화 중...")
+                try await prepareForLLM(enhancerPreset) { frac in
+                    Task { @MainActor in onProgress(frac * 0.2) }
                 }
-            },
-            onProgress: { frac in
-                Task { @MainActor in onProgress(0.25 + frac * 0.75) }
-            },
-            onIntermediateImage: { img in
-                Task { @MainActor in onPreviewImage(img) }
+                let enhancerInstruction = """
+                Rewrite the user's image idea into a single vivid, high-detail English Stable Diffusion prompt (under 60 words). Output ONLY the prompt text without quotes or explanation.
+                """
+                let enhanced = try await llmEngine.generateSingleShot(
+                    prompt: prompt,
+                    systemPrompt: enhancerInstruction
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !enhanced.isEmpty {
+                    finalPrompt = enhanced
+                }
             }
-        )
 
-        // Release diffusion memory immediately on 8GB devices
-        await diffusionEngine.unload()
-        Memory.clearCache()
-        applySafeDefaultMemoryLimits()
-        activeState = .idle
+            currentPipelineStage = .purgeLLM
+            activeState = .purging
+            onStatus("2/4 LLM 언로드 & GPU 메모리 회수 중...")
+            await llmEngine.unload()
+            Memory.clearCache()
+            try? await Task.sleep(for: .milliseconds(300))
+            refreshMemorySnapshot()
 
-        currentPipelineStage = .finalize
-        onStatus("4/4 완료")
-        onProgress(1.0)
-        onPreviewImage(cgImage)
+            currentPipelineStage = .generateImage
+            activeState = .loadingDiffusion(diffusionPreset.displayName)
+            activeDownloadTitle = diffusionPreset.displayName
+            downloadFraction = 0
+            downloadDetail = "이미지 모델 준비/다운로드 중..."
+            onStatus("3/4 \(diffusionPreset.displayName) 로드 및 생성 중...")
+            Memory.cacheLimit = 1 * 1024 * 1024
 
-        let uiImage = UIImage(cgImage: cgImage)
-        guard let pngData = uiImage.pngData() else {
-            throw NSError(domain: "M4Studio", code: 500, userInfo: [NSLocalizedDescriptionKey: "PNG 인코딩 실패"])
+            let cgImage = try await diffusionEngine.generate(
+                preset: diffusionPreset,
+                prompt: finalPrompt,
+                negativePrompt: negativePrompt,
+                steps: steps,
+                conserveMemory: true,
+                onStatus: { status in
+                    Task { @MainActor in
+                        self.activeState = .diffusionRunning(diffusionPreset.displayName)
+                        self.downloadDetail = status
+                        onStatus(status)
+                    }
+                },
+                onProgress: { frac in
+                    Task { @MainActor in
+                        self.downloadFraction = frac
+                        onProgress(0.25 + frac * 0.75)
+                    }
+                },
+                onIntermediateImage: { img in
+                    Task { @MainActor in onPreviewImage(img) }
+                }
+            )
+
+            await diffusionEngine.unload()
+            Memory.clearCache()
+            applySafeDefaultMemoryLimits()
+            activeState = .idle
+
+            currentPipelineStage = .finalize
+            onStatus("4/4 완료")
+            onProgress(1.0)
+            onPreviewImage(cgImage)
+
+            let uiImage = UIImage(cgImage: cgImage)
+            guard let pngData = uiImage.pngData() else {
+                throw NSError(domain: "M4Studio", code: 500, userInfo: [NSLocalizedDescriptionKey: "PNG 인코딩 실패"])
+            }
+
+            return ImagePipelineResult(
+                pngData: pngData,
+                revisedPrompt: finalPrompt,
+                elapsedSeconds: Date().timeIntervalSince(startTime)
+            )
+        } catch {
+            activeState = .idle
+            lastError = "이미지 파이프라인 오류: \(error.localizedDescription)"
+            throw error
         }
-
-        return ImagePipelineResult(
-            pngData: pngData,
-            revisedPrompt: finalPrompt,
-            elapsedSeconds: Date().timeIntervalSince(startTime)
-        )
     }
 
     func generateImageForAPI(
