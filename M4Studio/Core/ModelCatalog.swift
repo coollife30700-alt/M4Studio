@@ -117,6 +117,7 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 }
 
 enum ZImageResolutionPreset: Int, CaseIterable, Identifiable, Sendable {
+    case px256 = 256
     case px512 = 512
     case px768 = 768
     case px1024 = 1024
@@ -125,9 +126,10 @@ enum ZImageResolutionPreset: Int, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .px512: return "512×512 (빠름 · 2x 업스케일→1024)"
-        case .px768: return "768×768 (고화질 · 2x 업스케일→1536)"
-        case .px1024: return "1024×1024 (원본 대형 · 느림/iRAM+)"
+        case .px256: return "256×256 (초고속 검증 · 2x→512)"
+        case .px512: return "512×512 (빠름 · 2x→1024)"
+        case .px768: return "768×768 (고화질 · 2x→1536)"
+        case .px1024: return "1024×1024 (원본 대형 · iRAM+)"
         }
     }
 }
@@ -177,5 +179,5 @@ enum ModelCatalog {
     ]
 
     static let defaultLLM = llmPresets[0]
-    static let defaultDiffusion = DiffusionPresetKind.zImageQ4KM
+    static let defaultDiffusion = DiffusionPresetKind.zImageQ3KM
 }

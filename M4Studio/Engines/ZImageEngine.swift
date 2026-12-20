@@ -1,6 +1,81 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import Mirage
+
+private final class NativeLogCapture: @unchecked Sendable {
+    static let shared = NativeLogCapture()
+
+    private let lock = NSLock()
+    private var lines: [String] = []
+    private var started = false
+    private var originalStderr: Int32 = -1
+
+    func startIfNeeded() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !started else { return }
+        started = true
+
+        setenv("MIRAGE_DEBUG_LOG", "1", 1)
+
+        var pipeFDs: [Int32] = [0, 0]
+        guard pipe(&pipeFDs) == 0 else { return }
+        originalStderr = dup(STDERR_FILENO)
+        dup2(pipeFDs[1], STDERR_FILENO)
+        close(pipeFDs[1])
+
+        let readFD = pipeFDs[0]
+        let origFD = originalStderr
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            var remainder = ""
+            while true {
+                let count = read(readFD, &buffer, buffer.count)
+                if count <= 0 { break }
+                if origFD >= 0 {
+                    _ = write(origFD, &buffer, count)
+                }
+                if let chunk = String(bytes: buffer[0..<count], encoding: .utf8) {
+                    remainder += chunk
+                    let parts = remainder.components(separatedBy: "\n")
+                    remainder = parts.last ?? ""
+                    let completed = parts.dropLast().map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if !completed.isEmpty {
+                        self?.append(completed)
+                    }
+                }
+            }
+            close(readFD)
+        }
+    }
+
+    func clear() {
+        lock.lock()
+        lines.removeAll()
+        lock.unlock()
+    }
+
+    private func append(_ newLines: [String]) {
+        lock.lock()
+        lines.append(contentsOf: newLines)
+        if lines.count > 60 {
+            lines.removeFirst(lines.count - 60)
+        }
+        lock.unlock()
+    }
+
+    func recentSummary(maxLines: Int = 12) -> String {
+        lock.lock()
+        let snapshot = lines
+        lock.unlock()
+        let important = snapshot.filter {
+            $0.contains("ERR") || $0.contains("WARN") || $0.contains("fail") || $0.contains("error") || $0.contains("OOM") || $0.contains("metal") || $0.contains("alloc") || $0.contains("sd_ctx")
+        }
+        let chosen = important.isEmpty ? Array(snapshot.suffix(maxLines)) : Array(important.suffix(maxLines))
+        return chosen.joined(separator: "\n")
+    }
+}
 
 private final class FileStreamDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private var continuation: CheckedContinuation<URL, Error>?
@@ -240,6 +315,9 @@ final class ZImageEngine {
 
         // 2. Run Z-Image-Turbo inside an isolated scope so Mirage.Engine frees all GB of RAM
         //    immediately upon returning (before running optional Real-ESRGAN 2x upscaler!)
+        NativeLogCapture.shared.startIfNeeded()
+        NativeLogCapture.shared.clear()
+
         let baseImage: CGImage = try await {
             // Official Mirage iOS Quick Start: pass taef1 as taeDecoder (23MB vs 1.4GB VAE decode)
             let files = ModelFiles(
@@ -252,30 +330,46 @@ final class ZImageEngine {
             onStatus("Z-Image-Turbo 엔진 로드 중 (Mirage Metal + disk offload)...")
             onProgress(0.05, "GGUF + Metal 초기화 중...")
 
-            // decodeOnMetal: false keeps VAE/TAE decode memory-safe on 8GB iPadOS
-            let engine = try await Task.detached(priority: .userInitiated) {
-                try Engine(models: files, decodeOnMetal: false)
-            }.value
+            do {
+                // decodeOnMetal: false keeps VAE/TAE decode memory-safe on 8GB iPadOS
+                let engine = try await Task.detached(priority: .userInitiated) {
+                    try Engine(models: files, decodeOnMetal: false)
+                }.value
 
-            try Task.checkCancellation()
+                try Task.checkCancellation()
 
-            let clampedSteps = max(1, min(steps, preset.maxSteps8GB))
-            let req = GenerationRequest(
-                prompt: prompt,
-                negativePrompt: negativePrompt.isEmpty ? nil : negativePrompt,
-                width: resolution,
-                height: resolution,
-                steps: clampedSteps,
-                cfgScale: 1.0
-            )
+                let clampedSteps = max(1, min(steps, preset.maxSteps8GB))
+                let randomSeed = Int64.random(in: 1...2_147_483_646)
+                // Z-Image-Turbo distills CFG=1.0; pass negativePrompt: nil just like MirageTests
+                let req = GenerationRequest(
+                    prompt: prompt,
+                    negativePrompt: nil,
+                    width: resolution,
+                    height: resolution,
+                    steps: clampedSteps,
+                    cfgScale: 1.0,
+                    seed: randomSeed
+                )
 
-            onStatus("Z-Image-Turbo Metal 추론 중 (\(resolution)×\(resolution), \(clampedSteps) steps)...")
-            let generated = try await engine.generate(req, previewEvery: 1) { step, previewCG in
-                let frac = min(0.92, Double(step) / Double(clampedSteps))
-                onProgress(frac, "Z-Image-Turbo 스텝 \(step)/\(clampedSteps) (\(resolution)×\(resolution))")
-                onPreviewImage(previewCG)
+                onStatus("Z-Image-Turbo Metal 추론 중 (\(resolution)×\(resolution), \(clampedSteps) steps)...")
+                let generated = try await engine.generate(req, previewEvery: 1) { step, previewCG in
+                    let frac = min(0.92, Double(step) / Double(clampedSteps))
+                    onProgress(frac, "Z-Image-Turbo 스텝 \(step)/\(clampedSteps) (\(resolution)×\(resolution))")
+                    onPreviewImage(previewCG)
+                }
+                return generated
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let baseDesc = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+                let nativeLog = NativeLogCapture.shared.recentSummary()
+                let fullMsg = nativeLog.isEmpty ? baseDesc : "\(baseDesc)\n--- Native sd.cpp log ---\n\(nativeLog)"
+                throw NSError(
+                    domain: "M4Studio.Mirage",
+                    code: 500,
+                    userInfo: [NSLocalizedDescriptionKey: fullMsg]
+                )
             }
-            return generated
         }()
 
         onPreviewImage(baseImage)
