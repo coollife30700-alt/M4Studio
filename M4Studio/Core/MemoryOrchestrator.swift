@@ -412,7 +412,7 @@ final class MemoryOrchestrator {
 
             let cgImage: CGImage
             var timingText = ""
-            if diffusionPreset.isZImage {
+            if diffusionPreset.usesMirageEngine {
                 let zOut = try await zImageEngine.generate(
                     preset: diffusionPreset,
                     prompt: finalPrompt,
@@ -534,7 +534,7 @@ final class MemoryOrchestrator {
             resolution: 512,
             steps: safeSteps,
             enhanceWithLLM: enhanceWithLLM,
-            enableUpscale2x: preset.isZImage,
+            enableUpscale2x: preset.usesMirageEngine,
             onStatus: { _ in },
             onProgress: { _ in },
             onPreviewImage: { _ in }

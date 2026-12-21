@@ -20,6 +20,8 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
     case zImageQ4KM = "z-image-turbo-q4_k_m"
     case zImageQ3KM = "z-image-turbo-q3_k_m"
     case zImageQ6K = "z-image-turbo-q6_k"
+    case qwen21TurboQ4KM = "qwen-image-2.1-turbo-q4_k_m"
+    case qwen21OmniQ40 = "qwen-image-2.1-omni-v0.2-q4_0"
     case sdxlTurbo = "sdxl-turbo"
     case sd21Base = "sd-2.1-base"
 
@@ -28,15 +30,28 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
     var isZImage: Bool {
         switch self {
         case .zImageQ3KM, .zImageQ4KM, .zImageQ6K: return true
-        case .sdxlTurbo, .sd21Base: return false
+        default: return false
         }
+    }
+
+    var isQwenImage21: Bool {
+        switch self {
+        case .qwen21TurboQ4KM, .qwen21OmniQ40: return true
+        default: return false
+        }
+    }
+
+    var usesMirageEngine: Bool {
+        isZImage || isQwenImage21
     }
 
     var displayName: String {
         switch self {
-        case .zImageQ4KM: return "Z-Image-Turbo 6B (GGUF Q4_K_M · 추천)"
+        case .zImageQ4KM: return "Z-Image-Turbo 6B (GGUF Q4_K · 추천)"
         case .zImageQ3KM: return "Z-Image-Turbo 6B (GGUF Q3_K_M · 안정)"
         case .zImageQ6K: return "Z-Image-Turbo 6B (GGUF Q6_K · 극한 화질)"
+        case .qwen21TurboQ4KM: return "Qwen-Image-2.1 Turbo (8스텝 고속 · Q4_K_M)"
+        case .qwen21OmniQ40: return "Qwen-Image-2.1 Omni v0.2 (chatrlabs Q4_0)"
         case .sdxlTurbo: return "SDXL Turbo (MLX 4-bit · 초고속)"
         case .sd21Base: return "Stable Diffusion 2.1 Base (MLX 4-bit)"
         }
@@ -47,6 +62,8 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
         case .zImageQ3KM: return "z-image-turbo-Q3_K_M-ios.gguf"
         case .zImageQ4KM: return "z_image_turbo-Q4_K.gguf"
         case .zImageQ6K: return "z_image_turbo-Q6_K.gguf"
+        case .qwen21TurboQ4KM: return "qwen-image-2.1-turbo-Q4_K_M.gguf"
+        case .qwen21OmniQ40: return "qwen-image-2.1-omni-v0.2-Q4_0.gguf"
         default: return nil
         }
     }
@@ -59,6 +76,27 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
             return URL(string: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf")
         case .zImageQ6K:
             return URL(string: "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q6_K.gguf")
+        case .qwen21TurboQ4KM:
+            return URL(string: "https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF/resolve/main/qwen-image-2.1-turbo-Q4_K_M.gguf")
+        case .qwen21OmniQ40:
+            return URL(string: "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/main/omni_v0.2/qwen-image-2.1-omni-v0.2-Q4_0.gguf")
+        default:
+            return nil
+        }
+    }
+
+    var defaultCFGScale: Float {
+        switch self {
+        case .qwen21OmniQ40: return 4.5
+        default: return 1.0
+        }
+    }
+
+    var customSigmas: [Float]? {
+        switch self {
+        case .qwen21TurboQ4KM:
+            // Official sd.cpp qwen-image-2.1-turbo 8-step sigma schedule
+            return [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0]
         default:
             return nil
         }
@@ -66,9 +104,11 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 
     var estimatedRAMGB: Double {
         switch self {
-        case .zImageQ3KM: return 2.7
+        case .zImageQ3KM: return 3.9
         case .zImageQ4KM: return 3.9
-        case .zImageQ6K: return 5.4
+        case .zImageQ6K: return 5.3
+        case .qwen21TurboQ4KM: return 3.9
+        case .qwen21OmniQ40: return 3.9
         case .sdxlTurbo: return 2.8
         case .sd21Base: return 2.1
         }
@@ -76,7 +116,9 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
 
     var defaultSteps: Int {
         switch self {
-        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K: return 8
+        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K: return 9
+        case .qwen21TurboQ4KM: return 8
+        case .qwen21OmniQ40: return 16
         case .sdxlTurbo: return 2
         case .sd21Base: return 15
         }
@@ -85,6 +127,8 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
     var maxSteps8GB: Int {
         switch self {
         case .zImageQ3KM, .zImageQ4KM, .zImageQ6K: return 12
+        case .qwen21TurboQ4KM: return 8
+        case .qwen21OmniQ40: return 24
         case .sdxlTurbo: return 4
         case .sd21Base: return 20
         }
@@ -95,6 +139,8 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
         case .zImageQ3KM: return .optimal
         case .zImageQ4KM: return .optimal
         case .zImageQ6K: return .iramPlus
+        case .qwen21TurboQ4KM: return .iramPlus
+        case .qwen21OmniQ40: return .iramPlus
         case .sdxlTurbo: return .optimal
         case .sd21Base: return .light
         }
@@ -103,11 +149,15 @@ enum DiffusionPresetKind: String, CaseIterable, Identifiable, Hashable, Sendable
     var summary: String {
         switch self {
         case .zImageQ4KM:
-            return "6B Single-Stream DiT · 8GB 스윗스팟 최상급 실사·구도·텍스트 (3.85 GB)"
+            return "6B Single-Stream DiT · 8GB 스윗스팟 최상급 실사·구도·텍스트 (3.86 GB)"
         case .zImageQ3KM:
-            return "6B DiT 경량 양자화 · 무료 서명 8GB 아이패드에서도 여유롭게 실행 (2.70 GB)"
+            return "6B DiT Mirage 공식 iOS 검증 번들 (3.9 GB)"
         case .zImageQ6K:
-            return "6-bit 초고화질 · iRAM+(Increased Memory Limit) 활성 시 강력 추천 (5.39 GB)"
+            return "6-bit 초고화질 · iRAM+ 활성 시 강력 추천 (5.26 GB)"
+        case .qwen21TurboQ4KM:
+            return "공식 Qwen-Image-2.1 8스텝 터보 · 글자/레이아웃·실사 강점 · iRAM+ 필요 (3.91 GB)"
+        case .qwen21OmniQ40:
+            return "chatrlabs Omni v0.2 Uncensored · 비터보(CFG 4.5, 16스텝, 느림) · iRAM+ 필요 (3.91 GB)"
         case .sdxlTurbo:
             return "1~4 스텝 초고속 생성 · MLX Metal GPU (구세대 경량)"
         case .sd21Base:

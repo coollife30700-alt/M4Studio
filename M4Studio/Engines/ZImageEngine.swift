@@ -177,6 +177,13 @@ final class ZImageEngine {
     static let taePreviewFilename = "taef1.safetensors"
     static let taePreviewURL = URL(string: "https://huggingface.co/jc-builds/Z-Image-Turbo-iOS/resolve/main/taef1.safetensors")!
 
+    // Qwen-Image-2.1 dedicated assets (Qwen3-VL-8B Q3_K + dedicated BF16 VAE 0.63GB)
+    static let qwen21TextEncoderFilename = "Qwen-Image-2.1-Turbo-Uncensored-AD-Q3_K.gguf"
+    static let qwen21TextEncoderURL = URL(string: "https://huggingface.co/AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF/resolve/main/Qwen-Image-2.1-Turbo-Uncensored-AD-Q3_K.gguf")!
+
+    static let qwen21VAEFilename = "qwen_image_2.1_vae_bf16.safetensors"
+    static let qwen21VAEURL = URL(string: "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors")!
+
     static let upscalerFilename = "RealESRGAN_x4plus.pth"
     static let upscalerURL = URL(string: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth")!
 
@@ -210,7 +217,14 @@ final class ZImageEngine {
     }
 
     func sharedAssetsSizeBytes() -> UInt64 {
-        let shared = [Self.textEncoderFilename, Self.vaeFilename, Self.taePreviewFilename, Self.upscalerFilename]
+        let shared = [
+            Self.textEncoderFilename,
+            Self.vaeFilename,
+            Self.taePreviewFilename,
+            Self.qwen21TextEncoderFilename,
+            Self.qwen21VAEFilename,
+            Self.upscalerFilename,
+        ]
         return shared.reduce(0) { acc, name in
             let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL(for: name).path)
             return acc + ((attrs?[.size] as? UInt64) ?? 0)
@@ -282,7 +296,7 @@ final class ZImageEngine {
             )
         }
 
-        // 1. Ensure required Z-Image-Turbo GGUF + Qwen3-4B text encoder + Flux VAE + TAE preview files
+        // 1. Ensure required GGUF + matching text encoder + VAE files
         let diffusionURL = try await ensureFile(
             remoteURL: ggufURL,
             filename: ggufName,
@@ -290,29 +304,53 @@ final class ZImageEngine {
             onStatus: onStatus,
             onDownloadProgress: onProgress
         )
-        let textEncoderURL = try await ensureFile(
-            remoteURL: Self.textEncoderURL,
-            filename: Self.textEncoderFilename,
-            label: "Qwen3-4B 텍스트 인코더",
-            onStatus: onStatus,
-            onDownloadProgress: onProgress
-        )
-        let vaeURL = try await ensureFile(
-            remoteURL: Self.vaeURL,
-            filename: Self.vaeFilename,
-            label: "Flux 풀 VAE (ae.safetensors)",
-            onStatus: onStatus,
-            onDownloadProgress: onProgress
-        )
-        let previewURL: URL? = (!useFullVAE || enableLivePreview)
-            ? try await ensureFile(
-                remoteURL: Self.taePreviewURL,
-                filename: Self.taePreviewFilename,
-                label: "TAE 디코더/프리뷰 (taef1)",
+
+        let textEncoderURL: URL
+        let vaeURL: URL
+        let previewURL: URL?
+
+        if preset.isQwenImage21 {
+            textEncoderURL = try await ensureFile(
+                remoteURL: Self.qwen21TextEncoderURL,
+                filename: Self.qwen21TextEncoderFilename,
+                label: "Qwen3-VL-8B 인코더 (Q3_K · 3.90GB)",
                 onStatus: onStatus,
                 onDownloadProgress: onProgress
             )
-            : nil
+            vaeURL = try await ensureFile(
+                remoteURL: Self.qwen21VAEURL,
+                filename: Self.qwen21VAEFilename,
+                label: "Qwen-Image-2.1 전용 VAE (0.63GB)",
+                onStatus: onStatus,
+                onDownloadProgress: onProgress
+            )
+            // Flux taef1 is NOT compatible with Qwen-Image-2.1
+            previewURL = nil
+        } else {
+            textEncoderURL = try await ensureFile(
+                remoteURL: Self.textEncoderURL,
+                filename: Self.textEncoderFilename,
+                label: "Qwen3-4B 텍스트 인코더",
+                onStatus: onStatus,
+                onDownloadProgress: onProgress
+            )
+            vaeURL = try await ensureFile(
+                remoteURL: Self.vaeURL,
+                filename: Self.vaeFilename,
+                label: "Flux 풀 VAE (ae.safetensors)",
+                onStatus: onStatus,
+                onDownloadProgress: onProgress
+            )
+            previewURL = (!useFullVAE || enableLivePreview)
+                ? try await ensureFile(
+                    remoteURL: Self.taePreviewURL,
+                    filename: Self.taePreviewFilename,
+                    label: "TAE 디코더/프리뷰 (taef1)",
+                    onStatus: onStatus,
+                    onDownloadProgress: onProgress
+                )
+                : nil
+        }
 
         var upscalerModelURL: URL? = nil
         if enableUpscale2x {
@@ -331,7 +369,16 @@ final class ZImageEngine {
         NativeLogCapture.shared.startIfNeeded()
         NativeLogCapture.shared.clear()
 
-        if useMetalTurbo {
+        if preset.isQwenImage21 {
+            // Qwen-Image-2.1 uses an 8B text encoder (3.9GB): keep TE on CPU/disk so 8GB iPads don't OOM,
+            // while running the DiT transformer (and optionally 0.63GB BF16 VAE) on Metal GPU!
+            setenv("GGML_METAL_N_CB", useMetalTurbo ? "2" : "4", 1)
+            if useMetalTurbo {
+                setenv("MIRAGE_BACKEND", "te=cpu,controlnet=cpu", 1)
+            } else {
+                unsetenv("MIRAGE_BACKEND")
+            }
+        } else if useMetalTurbo {
             setenv("GGML_METAL_N_CB", "2", 1)
             // Runs Qwen3-4B text encoder + Full Flux VAE on Apple M4 10-core Metal GPU
             setenv("MIRAGE_BACKEND", "controlnet=cpu", 1)
@@ -344,25 +391,29 @@ final class ZImageEngine {
         var genSec: Double = 0
         var upscaleSec: Double = 0
 
+        let effectiveFullVAE = preset.isQwenImage21 ? true : useFullVAE
+        let effectiveLivePreview = preset.isQwenImage21 ? false : enableLivePreview
+        let effectiveSteps = preset.customSigmas != nil ? (preset.customSigmas!.count - 1) : max(1, min(steps, preset.maxSteps8GB))
+        let cfg = preset.defaultCFGScale
+
         let baseImage: CGImage = try await {
             var files = ModelFiles(
                 diffusionModel: diffusionURL,
                 vae: vaeURL,
                 textEncoder: textEncoderURL,
-                taeDecoder: useFullVAE ? nil : previewURL
+                taeDecoder: effectiveFullVAE ? nil : previewURL
             )
-            if useFullVAE && enableLivePreview {
+            if effectiveFullVAE && effectiveLivePreview {
                 files.previewDecoder = previewURL
             }
 
-            let modeDesc = useMetalTurbo ? "M4 Metal 풀가속" : "저메모리 CPU 보조"
-            let vaeDesc = useFullVAE ? "풀 Flux VAE" : "경량 TAE"
-            onStatus("Z-Image-Turbo 로드 중 (\(modeDesc) · \(vaeDesc))...")
+            let modeDesc = useMetalTurbo ? (preset.isQwenImage21 ? "M4 Metal (8B 인코더 안전 오프로드)" : "M4 Metal 풀가속") : "저메모리 CPU 보조"
+            let vaeDesc = preset.isQwenImage21 ? "Qwen-2.1 BF16 VAE" : (effectiveFullVAE ? "풀 Flux VAE" : "경량 TAE")
+            onStatus("\(preset.displayName) 로드 중 (\(modeDesc) · \(vaeDesc))...")
             onProgress(0.05, "엔진 초기화 중 (\(modeDesc))...")
 
-            let clampedSteps = max(1, min(steps, preset.maxSteps8GB))
             Mirage.setProgressCallback { step, total, stepTime in
-                let denom = max(1, total > 0 ? total : clampedSteps)
+                let denom = max(1, total > 0 ? total : effectiveSteps)
                 let frac = min(0.92, 0.08 + 0.84 * (Double(step) / Double(denom)))
                 onProgress(frac, String(format: "M4 추론 스텝 %d/%d (%.1f초/스텝 · %dx%d)", step, denom, stepTime, resolution, resolution))
             }
@@ -380,18 +431,19 @@ final class ZImageEngine {
                 let randomSeed = Int64.random(in: 1...2_147_483_646)
                 let req = GenerationRequest(
                     prompt: prompt,
-                    negativePrompt: nil,
+                    negativePrompt: (cfg > 1.0 && !negativePrompt.isEmpty) ? negativePrompt : nil,
                     width: resolution,
                     height: resolution,
-                    steps: clampedSteps,
-                    cfgScale: 1.0,
-                    seed: randomSeed
+                    steps: effectiveSteps,
+                    cfgScale: cfg,
+                    seed: randomSeed,
+                    customSigmas: preset.customSigmas
                 )
 
-                onStatus("Z-Image-Turbo 추론 중 (\(resolution)×\(resolution), \(clampedSteps) steps, \(vaeDesc))...")
+                onStatus("\(preset.displayName) 추론 중 (\(resolution)×\(resolution), \(effectiveSteps) steps, CFG \(cfg))...")
                 let tGenStart = Date()
                 let generated: CGImage
-                if enableLivePreview {
+                if effectiveLivePreview {
                     generated = try await engine.generate(req, previewEvery: 2) { _, previewCG in
                         onPreviewImage(previewCG)
                     }

@@ -25,7 +25,7 @@ final class DiffusionEngine {
             .presetSDXLTurbo
         case .sd21Base:
             .presetStableDiffusion21Base
-        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K:
+        case .zImageQ3KM, .zImageQ4KM, .zImageQ6K, .qwen21TurboQ4KM, .qwen21OmniQ40:
             .presetSDXLTurbo
         }
 

@@ -41,10 +41,13 @@ struct ImageStudioView: View {
         .navigationTitle("이미지 스튜디오")
         .onChange(of: selectedPreset) { _, newValue in
             steps = Double(newValue.defaultSteps)
-            if !newValue.isZImage {
+            if !newValue.usesMirageEngine {
                 enableUpscale2x = false
             } else {
                 enableUpscale2x = true
+            }
+            if newValue.isQwenImage21 && resolution == .px1024 {
+                resolution = .px768
             }
         }
     }
@@ -62,15 +65,15 @@ struct ImageStudioView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("MLX 4B LLM으로 프롬프트 먼저 강화")
                                 .font(.subheadline.weight(.medium))
-                            Text(selectedPreset.isZImage
-                                 ? "Z-Image-Turbo는 자체 Qwen3-4B 인코더를 내장해 끄고 써도 한국어/영어 이해력이 뛰어납니다."
+                            Text(selectedPreset.usesMirageEngine
+                                 ? "Z-Image / Qwen-Image-2.1은 자체 Qwen3 인코더를 내장해 끄고 써도 한국어/영어 이해력이 뛰어납니다."
                                  : "한국어 아이디어를 4B LLM이 영문으로 변환한 뒤 RAM을 비우고 이미지를 생성합니다.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
 
-                    if selectedPreset == .sd21Base || selectedPreset.isZImage {
+                    if selectedPreset == .sd21Base || selectedPreset.usesMirageEngine {
                         TextField("네거티브 프롬프트 (선택)", text: $negativePrompt)
                             .textFieldStyle(.roundedBorder)
                             .font(.caption)
@@ -91,13 +94,13 @@ struct ImageStudioView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
 
-                    if selectedPreset == .zImageQ6K && !orchestrator.isIRAMPlusActive {
-                        Label("현재 표준 8GB 메모리 모드입니다. Q6_K(5.39GB)는 iRAM+가 없으면 튕길 수 있으니 Q4_K_M 또는 Q3_K_M을 권장합니다.", systemImage: "exclamationmark.triangle.fill")
+                    if (selectedPreset == .zImageQ6K || selectedPreset.isQwenImage21) && !orchestrator.isIRAMPlusActive {
+                        Label("현재 표준 8GB 메모리 모드입니다. \(selectedPreset.displayName)는 iRAM+가 켜져 있어야 안정적입니다.", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
 
-                    if selectedPreset.isZImage {
+                    if selectedPreset.usesMirageEngine {
                         Picker("기본 해상도", selection: $resolution) {
                             ForEach(ZImageResolutionPreset.allCases) { res in
                                 Text(res.label).tag(res)
@@ -105,33 +108,39 @@ struct ImageStudioView: View {
                         }
                         .pickerStyle(.menu)
 
-                        Toggle(isOn: $useFullVAE) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("풀 Flux VAE 디코딩 (최고 화질)")
-                                    .font(.subheadline.weight(.medium))
-                                Text("10MB 경량 근사(taef1) 대신 335MB 풀 VAE로 피부·눈·질감을 선명하게 디코딩합니다.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                        if selectedPreset.isZImage {
+                            Toggle(isOn: $useFullVAE) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("풀 Flux VAE 디코딩 (최고 화질)")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("10MB 경량 근사(taef1) 대신 335MB 풀 VAE로 피부·눈·질감을 선명하게 디코딩합니다.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
 
                         Toggle(isOn: $useMetalTurbo) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("M4 Metal 풀가속 (속도 대폭 향상)")
+                                Text(selectedPreset.isQwenImage21 ? "M4 Metal 가속 (8B 인코더 안전 오프로드)" : "M4 Metal 풀가속 (속도 대폭 향상)")
                                     .font(.subheadline.weight(.medium))
-                                Text("Qwen3-4B 인코더 + VAE까지 M4 GPU로 실행하고 n_cb=2로 최적화합니다.")
+                                Text(selectedPreset.isQwenImage21
+                                     ? "DiT와 0.63GB VAE를 M4 GPU로 실행하고, 8B 인코더는 디스크 오프로드로 메모리 튕김을 방지합니다."
+                                     : "Qwen3-4B 인코더 + VAE까지 M4 GPU로 실행하고 n_cb=2로 최적화합니다.")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
                         }
 
-                        Toggle(isOn: $enableLivePreview) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("실시간 스텝 프리뷰 (끄면 더 빠름)")
-                                    .font(.subheadline.weight(.medium))
-                                Text("켜면 2스텝마다 중간 그림을 보여줍니다. 꺼도 상단 스텝 진행률은 표시됩니다.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                        if selectedPreset.isZImage {
+                            Toggle(isOn: $enableLivePreview) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("실시간 스텝 프리뷰 (끄면 더 빠름)")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("켜면 2스텝마다 중간 그림을 보여줍니다. 꺼도 상단 스텝 진행률은 표시됩니다.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
 
@@ -139,7 +148,7 @@ struct ImageStudioView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Real-ESRGAN 2배 업스케일 (후처리)")
                                     .font(.subheadline.weight(.medium))
-                                Text("Z-Image 언로드 후 67MB 초경량 업스케일러로 \(resolution.rawValue * 2)×\(resolution.rawValue * 2) 선명하게 확대합니다.")
+                                Text("생성 본체 언로드 후 67MB 초경량 업스케일러로 \(resolution.rawValue * 2)×\(resolution.rawValue * 2) 선명하게 확대합니다.")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -310,7 +319,7 @@ struct ImageStudioView: View {
         let fullVAE = useFullVAE
         let turbo = useMetalTurbo
         let livePrev = enableLivePreview
-        let useUpscale = enableUpscale2x && preset.isZImage
+        let useUpscale = enableUpscale2x && preset.usesMirageEngine
 
         Task {
             do {

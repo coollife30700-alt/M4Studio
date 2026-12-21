@@ -56,12 +56,12 @@ struct ModelsView: View {
                     }
                 }
 
-                GroupBox("Z-Image-Turbo 6B (GGUF · Mirage Metal) & Real-ESRGAN 캐시") {
+                GroupBox("Z-Image-Turbo / Qwen-Image-2.1 (GGUF · Mirage Metal) & Real-ESRGAN 캐시") {
                     VStack(spacing: 12) {
                         let sharedGB = orchestrator.zImageSharedAssetsGB()
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("공용 컴포넌트 (Qwen3-4B 인코더 + Flux VAE + TAE + Real-ESRGAN)")
+                                Text("공용 컴포넌트 (Qwen3 인코더 + Flux/Qwen2.1 VAE + TAE + Real-ESRGAN)")
                                     .font(.caption.weight(.semibold))
                                 Text(sharedGB > 0.01 ? String(format: "로컬 캐시: %.2f GB", sharedGB) : "아직 미다운로드 (첫 이미지 생성 시 자동 다운로드)")
                                     .font(.caption2.monospaced())
@@ -69,7 +69,7 @@ struct ModelsView: View {
                             }
                             Spacer()
                             if sharedGB > 0.01 {
-                                Button("Z-Image 캐시 전체 삭제", role: .destructive) {
+                                Button("이미지 캐시 전체 삭제", role: .destructive) {
                                     orchestrator.deleteAllZImageCache()
                                 }
                                 .buttonStyle(.bordered)
@@ -80,7 +80,8 @@ struct ModelsView: View {
 
                         Divider()
 
-                        ForEach(DiffusionPresetKind.allCases.filter(\.isZImage)) { kind in
+                        let mirageModels = DiffusionPresetKind.allCases.filter(\.usesMirageEngine)
+                        ForEach(mirageModels) { kind in
                             let cachedGB = orchestrator.zImageCachedGB(for: kind)
                             let isInstalled = cachedGB >= 0.05
                             HStack {
@@ -122,7 +123,7 @@ struct ModelsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            if kind != DiffusionPresetKind.allCases.filter(\.isZImage).last {
+                            if kind != mirageModels.last {
                                 Divider()
                             }
                         }
